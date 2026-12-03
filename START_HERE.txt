@@ -1,0 +1,44 @@
+==========================================================
+ ClipForge - how to get the app onto your PC
+==========================================================
+
+WHAT IS IN THIS ZIP
+  ClipForge/    the app + everything needed to build it
+  demo-clips/   two example clips the app made - open them
+                to see exactly what it produces
+
+YOU NEED A WINDOWS PC TO RUN THE APP.
+Two free ways to get ClipForge.exe:
+
+WAY 1 - simplest (if you have Windows)
+  1. Install Python from https://www.python.org/downloads/
+     IMPORTANT: on the first installer screen tick
+     "Add python.exe to PATH", then Install Now.
+  2. Open the ClipForge folder and double-click
+     build_windows.bat
+  3. Wait a few minutes. Your app appears at:
+     ClipForge\dist\ClipForge.exe
+  4. Double-click ClipForge.exe. If Windows shows a blue
+     SmartScreen box: click "More info" then "Run anyway"
+     (normal for any self-built free tool).
+
+WAY 2 - no Windows / no installs (free GitHub build robot)
+  1. Create a free account at github.com
+  2. New repository -> upload the files from inside the
+     ClipForge folder (KEEP the hidden .github folder -
+     it contains the build robot)
+  3. GitHub builds the exe automatically (~5 min):
+     your repo -> "Actions" tab -> latest run ->
+     download the "ClipForge-exe" artifact
+  4. Unzip that download = ClipForge.exe
+
+RUNNING CLIPFORGE
+  - Double-click it: a window opens. Pick your video,
+    choose settings, press "Start clipping".
+  - The first run downloads a free speech-recognition
+    model (~75-145 MB), once. After that it works offline.
+  - Finished clips land in a folder next to your video,
+    already vertical 9:16 with captions burned in.
+
+STUCK? Reply to the assistant who gave you this zip and
+describe exactly what you see on screen.
