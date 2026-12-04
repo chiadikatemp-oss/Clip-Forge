@@ -165,7 +165,7 @@ def transcribe(audio, sr, model_size, logf, use_vad=True, cancel_event=None):
             now = time.monotonic()
             if now - last_tick[0] >= 14.0:
                 elapsed = int(now - started)
-                logf(f"      Still working ({phase[0]}, {_fmt_mmss(elapsed)} elapsed) — "
+                logf(f"      Still working ({phase[0]}, {_fmt_mmss(elapsed)} elapsed) - "
                      f"CPU transcription can take a few minutes; 'tiny' is fastest.")
 
     hb = threading.Thread(target=_heartbeat, daemon=True)
@@ -208,7 +208,7 @@ def transcribe(audio, sr, model_size, logf, use_vad=True, cancel_event=None):
             if now - last_log >= 3.0 or len(segs) == 1:
                 pct = min(100, int((end_t / total_dur) * 100)) if total_dur > 0 else 0
                 logf(f"      Transcribing... {_fmt_mmss(end_t)} / {_fmt_mmss(total_dur)} "
-                     f"({pct}%) — {len(segs)} segment(s)")
+                     f"({pct}%) - {len(segs)} segment(s)")
                 last_log = now
         return segs
 
@@ -220,7 +220,7 @@ def transcribe(audio, sr, model_size, logf, use_vad=True, cancel_event=None):
         except Exception as e:
             if not use_vad:
                 raise
-            logf(f"      VAD transcription failed ({e}) — retrying without VAD filter...")
+            logf(f"      VAD transcription failed ({e}) - retrying without VAD filter...")
             segs = _run_once(False)
     finally:
         stop_hb.set()
