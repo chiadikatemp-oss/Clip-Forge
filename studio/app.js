@@ -24,6 +24,10 @@
     activeJobId: null,
     activeExportJobId: null,
     ytJobId: null,
+    lastLogCount: 0,
+    lastCaptionKey: "",
+    previewSize: { w: 0, h: 0 },
+    resizeRaf: null,
     playing: false,
     demoTime: 0,
     demoRaf: null,
@@ -89,13 +93,26 @@
   }
 
   async function api(url, opts = {}) {
-    const res = await fetch(url, {
-      headers: opts.body && typeof opts.body === "string" ? { "Content-Type": "application/json" } : undefined,
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    const { timeoutMs = 30000, ...fetchOpts } = opts;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl && timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        headers: fetchOpts.body && typeof fetchOpts.body === "string" ? { "Content-Type": "application/json" } : undefined,
+        signal: ctrl ? ctrl.signal : undefined,
+        ...fetchOpts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("Request timed out waiting for the local ClipForge server.");
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   function activeClip() {
@@ -365,15 +382,17 @@
         body: JSON.stringify(payload),
       });
       state.activeJobId = job.id;
+      state.lastLogCount = 0;
       $("prog-title").textContent = `Analyzing ${state.selectedVideo.name}`;
       $("prog-logs").textContent = "";
       $("prog-fill").style.width = "4%";
       $("prog-pct").textContent = "0%";
       $("prog-stage").textContent = "Starting...";
+      $("btn-cancel-job").textContent = "Cancel";
       $("btn-cancel-job").disabled = false;
       updateStagePills(0);
       showView("progress");
-      pollAnalysisJob(job.id);
+      pollAnalysisJob(job.id, 0);
     } catch (err) {
       toast(err.message, "err");
     }
@@ -386,21 +405,27 @@
     s3.className = "stage-pill " + (pct >= 88 && pct < 100 ? "active" : (pct >= 100 ? "done" : ""));
   }
 
-  async function pollAnalysisJob(jid) {
+  async function pollAnalysisJob(jid, errCount = 0) {
     if (state.activeJobId !== jid) return;
     try {
-      const j = await api(`/api/jobs/${jid}`);
+      const j = await api(`/api/jobs/${jid}`, { timeoutMs: 12000 });
       $("prog-elapsed").textContent = fmtTime(j.elapsed);
       $("prog-pct").textContent = `${j.progress}%`;
       $("prog-fill").style.width = `${Math.max(4, j.progress)}%`;
       $("prog-stage").textContent = j.stage || "";
       updateStagePills(j.progress);
-      const box = $("prog-logs");
-      box.textContent = (j.logs || []).join("\n");
-      box.scrollTop = box.scrollHeight;
+
+      const logs = j.logs || [];
+      if (logs.length !== state.lastLogCount) {
+        const box = $("prog-logs");
+        const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+        box.textContent = logs.join("\n");
+        state.lastLogCount = logs.length;
+        if (nearBottom) box.scrollTop = box.scrollHeight;
+      }
 
       if (j.status === "running") {
-        setTimeout(() => pollAnalysisJob(jid), 650);
+        setTimeout(() => pollAnalysisJob(jid, 0), 650);
       } else if (j.status === "done" && j.result && j.result.project) {
         state.activeJobId = null;
         openProject(j.result.project);
@@ -416,7 +441,17 @@
         $("btn-cancel-job").disabled = false;
       }
     } catch (err) {
-      setTimeout(() => pollAnalysisJob(jid), 1200);
+      const nextErr = errCount + 1;
+      if (nextErr <= 10) {
+        if (nextErr >= 3) $("prog-stage").textContent = `Reconnecting to local server (${nextErr}/10)...`;
+        setTimeout(() => pollAnalysisJob(jid, nextErr), Math.min(3000, 900 * nextErr));
+        return;
+      }
+      state.activeJobId = null;
+      $("prog-stage").textContent = "Lost connection to ClipForge server.";
+      $("btn-cancel-job").textContent = "Back to home";
+      $("btn-cancel-job").disabled = false;
+      toast("Lost connection to local ClipForge server.", "err");
     }
   }
 
@@ -814,7 +849,7 @@
     }
 
     updateLogoOverlay();
-    updateCaptionOverlay();
+    updateCaptionOverlay(true);
   }
 
   // ---------------- Demo Studio Canvas Renderer ----------------
@@ -1013,49 +1048,72 @@
     return out;
   }
 
-  function updateCaptionOverlay() {
+  function updateCaptionOverlay(forceMeasure = false) {
     const el = $("caption-overlay");
     const clip = activeClip();
-    if (!clip) { el.innerHTML = ""; return; }
+    if (!clip) {
+      if (state.lastCaptionKey !== "") { el.innerHTML = ""; state.lastCaptionKey = ""; }
+      return;
+    }
     const s = clip.settings || {};
     const style = (s.caption_style || "bold").toLowerCase();
-    if (style === "off") { el.innerHTML = ""; return; }
+    if (style === "off") {
+      if (state.lastCaptionKey !== "off") { el.innerHTML = ""; state.lastCaptionKey = "off"; }
+      return;
+    }
 
-    const pf = $("preview-frame");
-    const rect = pf.getBoundingClientRect();
-    const fw = rect.width || 300;
-    const fh = rect.height || 533;
+    if (forceMeasure || !state.previewSize.w || !state.previewSize.h) {
+      const rect = $("preview-frame").getBoundingClientRect();
+      state.previewSize = { w: Math.round(rect.width) || 300, h: Math.round(rect.height) || 533 };
+    }
+    const fw = state.previewSize.w;
+    const fh = state.previewSize.h;
     const scale = Math.min(fw, fh) / 1080;
     const fontSizePx = Math.max(10, Math.round((Number(s.font_size) || 78) * scale * (style === "clean" ? 0.84 : 1)));
     const bottomPct = Math.max(3, Math.min(80, ((Number(s.margin_v) || 300) / 1920) * 100));
 
     const bk = state.brandKit || {};
+    const words = (clip.words || []).filter((w) => !w.deleted && w.end >= clip.start && w.start <= clip.end);
+    const chunks = groupChunks(words, s.words_per_chunk || 4);
+    if (!chunks.length) {
+      if (state.lastCaptionKey !== "empty") { el.innerHTML = ""; state.lastCaptionKey = "empty"; }
+      return;
+    }
+
+    const t = currentTime();
+    let chunkIdx = chunks.findIndex((ch, idx) => {
+      const a = ch[0].start - 0.05;
+      const b = idx + 1 < chunks.length ? Math.min(ch[ch.length - 1].end + 0.14, chunks[idx + 1][0].start) : ch[ch.length - 1].end + 0.25;
+      return t >= a && t <= b;
+    });
+    // When paused right at clip start, show first caption chunk so user can style live!
+    if (chunkIdx < 0 && !state.playing && Math.abs(t - clip.start) < 0.8) {
+      chunkIdx = 0;
+    }
+    if (chunkIdx < 0) {
+      if (state.lastCaptionKey !== "none") { el.innerHTML = ""; state.lastCaptionKey = "none"; }
+      return;
+    }
+    const activeChunk = chunks[chunkIdx];
+    const useUpper = s.uppercase !== false && style !== "clean";
+    let activeIdx = activeChunk.findIndex((w) => t >= w.start - 0.03 && t <= w.end + 0.08);
+    if (activeIdx < 0 && !state.playing) activeIdx = 0;
+
+    const chunkTextKey = activeChunk.map((w) => w.word).join("\x1f");
+    const renderKey = [
+      clip.id, style, fontSizePx, bottomPct.toFixed(1),
+      bk.font_name || "", bk.primary_color || "", bk.accent_color || "", bk.box_color || "",
+      useUpper ? 1 : 0, chunkIdx, activeIdx, chunkTextKey,
+    ].join("|");
+    if (renderKey === state.lastCaptionKey) return;
+    state.lastCaptionKey = renderKey;
+
     el.className = `caption-overlay style-${style}`;
     el.style.fontFamily = `"${bk.font_name || "Arial Black"}", sans-serif`;
     el.style.fontSize = `${fontSizePx}px`;
     el.style.bottom = `${bottomPct}%`;
     el.style.color = bk.primary_color || "#FFFFFF";
     el.style.setProperty("--cap-accent", bk.accent_color || "#FACC15");
-
-    const words = (clip.words || []).filter((w) => !w.deleted && w.end >= clip.start && w.start <= clip.end);
-    const chunks = groupChunks(words, s.words_per_chunk || 4);
-    if (!chunks.length) { el.innerHTML = ""; return; }
-
-    const t = currentTime();
-    let activeChunk = chunks.find((ch, idx) => {
-      const a = ch[0].start - 0.05;
-      const b = idx + 1 < chunks.length ? Math.min(ch[ch.length - 1].end + 0.14, chunks[idx + 1][0].start) : ch[ch.length - 1].end + 0.25;
-      return t >= a && t <= b;
-    });
-    // When paused right at clip start, show first caption chunk so user can style live!
-    if (!activeChunk && !state.playing && Math.abs(t - clip.start) < 0.8) {
-      activeChunk = chunks[0];
-    }
-    if (!activeChunk) { el.innerHTML = ""; return; }
-
-    const useUpper = s.uppercase !== false && style !== "clean";
-    let activeIdx = activeChunk.findIndex((w) => t >= w.start - 0.03 && t <= w.end + 0.08);
-    if (activeIdx < 0 && !state.playing) activeIdx = 0;
 
     const spans = activeChunk.map((w, i) => {
       const txt = escHtml(useUpper ? w.word.toUpperCase() : w.word);
@@ -1362,16 +1420,16 @@
     $("btn-nav-export-all").disabled = false;
   }
 
-  async function pollExportJob(jid) {
+  async function pollExportJob(jid, errCount = 0) {
     if (state.activeExportJobId !== jid) return;
     try {
-      const j = await api(`/api/jobs/${jid}`);
+      const j = await api(`/api/jobs/${jid}`, { timeoutMs: 12000 });
       $("exp-stage").textContent = j.stage || "Rendering...";
       $("exp-pct").textContent = `${j.progress}%`;
       $("exp-fill").style.width = `${Math.max(4, j.progress)}%`;
 
       if (j.status === "running") {
-        setTimeout(() => pollExportJob(jid), 650);
+        setTimeout(() => pollExportJob(jid, 0), 650);
       } else if (j.status === "done" && j.result) {
         state.activeExportJobId = null;
         resetExportButtons();
@@ -1385,7 +1443,16 @@
         toast(j.error || (j.status === "cancelled" ? "Export cancelled" : "Export failed"), j.status === "cancelled" ? "" : "err");
       }
     } catch (_) {
-      setTimeout(() => pollExportJob(jid), 1200);
+      const nextErr = errCount + 1;
+      if (nextErr <= 10) {
+        if (nextErr >= 3) $("exp-stage").textContent = `Reconnecting (${nextErr}/10)...`;
+        setTimeout(() => pollExportJob(jid, nextErr), Math.min(3000, 900 * nextErr));
+        return;
+      }
+      state.activeExportJobId = null;
+      resetExportButtons();
+      $("exp-progress").classList.add("hidden");
+      toast("Lost connection to local server during export.", "err");
     }
   }
 
@@ -1854,7 +1921,16 @@
     });
 
     window.addEventListener("resize", () => {
-      if (!$("view-editor").classList.contains("hidden")) updateCaptionOverlay();
+      if ($("view-editor").classList.contains("hidden")) return;
+      if (state.resizeRaf) return;
+      state.resizeRaf = requestAnimationFrame(() => {
+        state.resizeRaf = null;
+        updateCaptionOverlay(true);
+      });
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && state.playing) pausePlayback();
     });
   }
 

@@ -37,6 +37,7 @@ from clipforge_engine import (  # noqa: F401
     build_fcpxml,
     build_fit_blur_filter,
     build_srt,
+    cleanup_stale_temp_dirs,
     detect_clip_niches,
     detect_face_x,
     download_youtube_url,

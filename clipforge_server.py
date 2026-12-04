@@ -4,6 +4,8 @@ ClipForge Studio Server — lightweight local HTTP backend (pure Python stdlib)
 powering the desktop HTML5 studio UI with zero-copy byte-range video streaming.
 """
 import atexit
+import gzip
+import hashlib
 import json
 import mimetypes
 import os
@@ -21,6 +23,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import clipforge_engine as eng
+
+_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout)
+_CAPS_LOCK = threading.Lock()
+_CAPS_CACHE = None
+_STATIC_LOCK = threading.Lock()
+_STATIC_CACHE = {}  # abs_path -> (mtime_ns, size, raw_bytes, gz_bytes, etag, ctype)
+_COMPRESSIBLE_EXTS = frozenset({".html", ".css", ".js", ".json", ".svg", ".txt", ".xml"})
 
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/quicktime", ".mov")
@@ -94,7 +103,40 @@ class StudioState:
         }
         with self.lock:
             self.jobs[jid] = job
+            self._prune_jobs_locked()
         return job
+
+    def _prune_jobs_locked(self, max_finished=40):
+        finished = [
+            (j.get("finished_at") or j["started_at"], jid)
+            for jid, j in self.jobs.items()
+            if j["status"] != "running"
+        ]
+        if len(finished) <= max_finished:
+            return
+        finished.sort()
+        for _ts, jid in finished[:-max_finished]:
+            self.jobs.pop(jid, None)
+
+    def set_project(self, new_proj):
+        """Swap active project and asynchronously clean up replaced temp work_dir."""
+        old_wd = None
+        with self.lock:
+            old = self.project
+            self.project = new_proj
+            if old and not old.get("is_demo"):
+                cand = old.get("work_dir") or ""
+                if (
+                    cand
+                    and cand != (new_proj or {}).get("work_dir")
+                    and os.path.abspath(cand).startswith(os.path.abspath(self.temp_root) + os.sep)
+                ):
+                    old_wd = cand
+        if old_wd and os.path.isdir(old_wd):
+            threading.Thread(
+                target=lambda p=old_wd: shutil.rmtree(p, ignore_errors=True),
+                daemon=True,
+            ).start()
 
     def job_log(self, job, msg):
         line = str(msg).encode("ascii", "replace").decode("ascii")
@@ -283,7 +325,11 @@ def _build_demo_project():
     }
 
 
-def _check_capabilities():
+def _check_capabilities(refresh=False):
+    global _CAPS_CACHE
+    with _CAPS_LOCK:
+        if _CAPS_CACHE is not None and not refresh:
+            return dict(_CAPS_CACHE)
     caps = {
         "yt_dlp": False,
         "yt_dlp_ejs": False,
@@ -322,12 +368,28 @@ def _check_capabilities():
     caps["native_dialog"] = bool(
         sys.platform == "win32" or sys.platform == "darwin" or os.environ.get("DISPLAY")
     )
+    with _CAPS_LOCK:
+        _CAPS_CACHE = dict(caps)
     return caps
 
 
 def make_handler(state: StudioState, studio_dir: str):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 120
+
+        def setup(self):
+            super().setup()
+            try:
+                self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+
+        def handle(self):
+            try:
+                super().handle()
+            except _DISCONNECT_ERRORS:
+                pass
 
         def log_message(self, fmt, *args):
             # Keep Windows console quiet unless debugging
@@ -335,32 +397,42 @@ def make_handler(state: StudioState, studio_dir: str):
                 super().log_message(fmt, *args)
 
         def _send_json(self, payload, status=200):
-            raw = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            self._send_bytes(raw, "application/json; charset=utf-8", status, {"Cache-Control": "no-store"})
 
         def _send_bytes(self, raw, ctype, status=200, extra_headers=None):
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(raw)))
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                if raw:
+                    self.wfile.write(raw)
+            except _DISCONNECT_ERRORS:
+                pass
 
         def _read_json(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0:
+            raw_len = self.headers.get("Content-Length") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError as e:
+                raise ValueError("Invalid Content-Length header") from e
+            if length < 0:
+                raise ValueError("Invalid Content-Length header")
+            if length == 0:
                 return {}
             if length > 50 * 1024 * 1024:
                 raise ValueError("Request body too large")
             raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+            if not raw.strip():
+                return {}
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise ValueError(f"Invalid JSON request body: {e}") from e
 
         def _stream_file(self, path, download_name=None):
             if not os.path.isfile(path):
@@ -414,12 +486,12 @@ def make_handler(state: StudioState, studio_dir: str):
                     f.seek(start)
                     rem = length
                     while rem > 0:
-                        chunk = f.read(min(256 * 1024, rem))
+                        chunk = f.read(min(512 * 1024, rem))
                         if not chunk:
                             break
                         self.wfile.write(chunk)
                         rem -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except _DISCONNECT_ERRORS:
                 pass
 
         def _serve_static(self, rel_path):
@@ -432,11 +504,35 @@ def make_handler(state: StudioState, studio_dir: str):
             if not (full == base or full.startswith(base + os.sep)) or not os.path.isfile(full):
                 self._send_json({"error": "Not found"}, 404)
                 return
-            ctype, _ = mimetypes.guess_type(full)
-            ctype = ctype or "application/octet-stream"
-            with open(full, "rb") as f:
-                data = f.read()
-            self._send_bytes(data, ctype, 200, {"Cache-Control": "no-cache"})
+            st = os.stat(full)
+            with _STATIC_LOCK:
+                entry = _STATIC_CACHE.get(full)
+            if not entry or entry[0] != st.st_mtime_ns or entry[1] != st.st_size:
+                ctype, _ = mimetypes.guess_type(full)
+                ctype = ctype or "application/octet-stream"
+                with open(full, "rb") as f:
+                    raw = f.read()
+                ext = os.path.splitext(full)[1].lower()
+                gz = gzip.compress(raw, compresslevel=6) if (ext in _COMPRESSIBLE_EXTS and len(raw) >= 1024) else None
+                etag = f'"{hashlib.md5(raw).hexdigest()[:16]}"'
+                entry = (st.st_mtime_ns, st.st_size, raw, gz, etag, ctype)
+                with _STATIC_LOCK:
+                    _STATIC_CACHE[full] = entry
+            _mt, _sz, raw, gz, etag, ctype = entry
+            if self.headers.get("If-None-Match") == etag:
+                self._send_bytes(b"", ctype, HTTPStatus.NOT_MODIFIED, {
+                    "ETag": etag,
+                    "Cache-Control": "no-cache",
+                    "Vary": "Accept-Encoding",
+                })
+                return
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            hdrs = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
+            if gz is not None and "gzip" in ae:
+                hdrs["Content-Encoding"] = "gzip"
+                self._send_bytes(gz, ctype, 200, hdrs)
+            else:
+                self._send_bytes(raw, ctype, 200, hdrs)
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
@@ -612,18 +708,41 @@ def make_handler(state: StudioState, studio_dir: str):
                         ext = ".mp4"
                     stem = eng.sanitize_filename(os.path.splitext(raw_name)[0], "video")
                     dest = os.path.join(state.uploads_dir, f"{stem}_{secrets.token_hex(3)}{ext}")
-                    length = int(self.headers.get("Content-Length") or 0)
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        return self._send_json({"error": "Invalid Content-Length"}, 400)
                     if length <= 0:
                         return self._send_json({"error": "Empty upload"}, 400)
-                    with open(dest, "wb") as f:
-                        rem = length
-                        while rem > 0:
-                            chunk = self.rfile.read(min(1024 * 1024, rem))
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            rem -= len(chunk)
-                    return self._send_json({"video": self._set_selected_video(dest)})
+                    try:
+                        self.request.settimeout(900)
+                    except Exception:
+                        pass
+                    part = dest + ".part"
+                    try:
+                        with open(part, "wb") as f:
+                            rem = length
+                            while rem > 0:
+                                chunk = self.rfile.read(min(2 * 1024 * 1024, rem))
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                rem -= len(chunk)
+                        if rem != 0:
+                            try:
+                                os.remove(part)
+                            except OSError:
+                                pass
+                            return self._send_json({"error": "Upload interrupted before finishing."}, 400)
+                        os.replace(part, dest)
+                    except BaseException:
+                        try:
+                            if os.path.isfile(part):
+                                os.remove(part)
+                        except OSError:
+                            pass
+                        raise
+                    return self._send_json({"video": self._set_selected_video(dest, display_name=os.path.basename(raw_name))})
 
                 if path == "/api/brand":
                     body = self._read_json()
@@ -662,8 +781,7 @@ def make_handler(state: StudioState, studio_dir: str):
                     return self._send_json({"brand_kit": self._public_brand(kit)})
 
                 if path == "/api/demo":
-                    with state.lock:
-                        state.project = _build_demo_project()
+                    state.set_project(_build_demo_project())
                     return self._send_json({"project": state.serialize_project()})
 
                 if path == "/api/youtube/info":
@@ -757,6 +875,7 @@ def make_handler(state: StudioState, studio_dir: str):
 
                     job = state.new_job("analyze", f"Analyzing {os.path.basename(vp)}")
                     work_dir = os.path.join(state.temp_root, f"proj_{job['id']}")
+                    sel_snap = dict(state.selected_video) if (state.selected_video and state.selected_video.get("path") == os.path.abspath(vp)) else None
 
                     def _run_analyze():
                         try:
@@ -776,19 +895,26 @@ def make_handler(state: StudioState, studio_dir: str):
                                 },
                                 work_dir=work_dir,
                             )
+                            if sel_snap and sel_snap.get("source_url"):
+                                proj["video_name"] = sel_snap.get("name") or proj["video_name"]
+                                proj["source_url"] = sel_snap["source_url"]
+                                if not state.last_outdir and sel_snap.get("default_outdir"):
+                                    state.last_outdir = sel_snap["default_outdir"]
+                            state.set_project(proj)
                             with state.lock:
-                                state.project = proj
                                 job["status"] = "done"
                                 job["progress"] = 100
                                 job["stage"] = f"Found {len(proj['clips'])} ranked clips"
                                 job["result"] = {"project": state.serialize_project()}
                                 job["finished_at"] = time.time()
                         except InterruptedError:
+                            shutil.rmtree(work_dir, ignore_errors=True)
                             with state.lock:
                                 job["status"] = "cancelled"
                                 job["stage"] = "Cancelled"
                                 job["finished_at"] = time.time()
                         except Exception as e:
+                            shutil.rmtree(work_dir, ignore_errors=True)
                             with state.lock:
                                 job["status"] = "error"
                                 job["error"] = str(e)
@@ -950,6 +1076,7 @@ def make_handler(state: StudioState, studio_dir: str):
                                     wav_path=wav_path, wav_offset=wav_offset,
                                     src_size=src_size, src_dur=src_dur, fps=fps,
                                     logf=lambda m: state.job_log(job, m),
+                                    cancel_event=job["cancel_event"],
                                 )
                                 dl_files = {}
                                 for fkind, fpath in res["files"].items():
@@ -998,6 +1125,10 @@ def make_handler(state: StudioState, studio_dir: str):
                     return self._send_json({"ok": bool(job)})
 
                 return self._send_json({"error": "Not found"}, 404)
+            except ValueError as ve:
+                return self._send_json({"error": str(ve)}, 400)
+            except _DISCONNECT_ERRORS:
+                pass
             except Exception as e:
                 return self._send_json({"error": str(e)}, 500)
 
@@ -1095,6 +1226,7 @@ def _open_desktop_window(url):
 
 def start_studio(host="127.0.0.1", port=0, open_browser=True):
     eng.ensure_ssl_certs()
+    threading.Thread(target=eng.cleanup_stale_temp_dirs, args=(24,), daemon=True).start()
     studio_dir = get_studio_dir()
     if not os.path.isdir(studio_dir):
         raise RuntimeError(f"Missing studio UI directory: {studio_dir}")
