@@ -592,7 +592,7 @@ def _synth_edge_tts(text, voice_id, rate=1.0, pitch_hz=0, out_wav=None, cancel_e
     loop = asyncio.new_event_loop()
     try:
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(asyncio.wait_for(_run(), timeout=35.0))
+        loop.run_until_complete(asyncio.wait_for(_run(), timeout=12.0))
     finally:
         try:
             loop.close()
@@ -650,8 +650,28 @@ def _synth_windows_sapi(text, gender="female", rate=1.0, out_wav=None, cancel_ev
     return out_wav, dur, words, "windows-sapi"
 
 
+_EDGE_TTS_SKIP_UNTIL = 0.0
+_VIG_CACHE = {}
+
+
+def _fast_glow_add(img, cx, cy, radius, color, weight):
+    """Draw a silky volumetric glow at 1/4 resolution (~16x faster than full-res GaussianBlur)."""
+    import cv2
+    import numpy as np
+    rh, rw = img.shape[:2]
+    sw, sh = max(24, rw // 4), max(24, rh // 4)
+    small = np.zeros((sh, sw, 3), dtype=np.uint8)
+    sr = max(2, int(round(radius / 4.0)))
+    cv2.circle(small, (int(round(cx / 4.0)), int(round(cy / 4.0))), sr, color, -1, cv2.LINE_AA)
+    sig = max(2.0, sr * 0.55)
+    small = cv2.GaussianBlur(small, (0, 0), sig)
+    up = cv2.resize(small, (rw, rh), interpolation=cv2.INTER_LINEAR)
+    return cv2.addWeighted(img, 1.0, up, float(weight), 0)
+
+
 def synthesize_voiceover(text, voice_id, out_wav, rate=1.0, pitch_hz=0, logf=print, cancel_event=None):
     """Synthesize spoken narration WAV + word timings (edge-tts online, Windows SAPI offline)."""
+    global _EDGE_TTS_SKIP_UNTIL
     clean = re.sub(r"\s+", " ", str(text or "").strip())
     if not clean or not voice_id or voice_id == "none":
         return None, 0.0, [], "none"
@@ -660,13 +680,15 @@ def synthesize_voiceover(text, voice_id, out_wav, rate=1.0, pitch_hz=0, logf=pri
     gender = vinfo.get("gender", "female")
 
     # 1. Try neural edge-tts first (free, expressive, real word boundaries)
-    try:
-        return _synth_edge_tts(clean, edge_voice, rate=rate, pitch_hz=pitch_hz,
-                               out_wav=out_wav, cancel_event=cancel_event)
-    except InterruptedError:
-        raise
-    except Exception as e:
-        logf(f"Neural voice unavailable ({str(e)[:110]}) - trying offline voice fallback...")
+    if time.monotonic() >= _EDGE_TTS_SKIP_UNTIL:
+        try:
+            return _synth_edge_tts(clean, edge_voice, rate=rate, pitch_hz=pitch_hz,
+                                   out_wav=out_wav, cancel_event=cancel_event)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            _EDGE_TTS_SKIP_UNTIL = time.monotonic() + 60.0
+            logf(f"Neural voice unavailable ({str(e)[:110]}) - switching to offline voice fallback...")
 
     # 2. Automatic offline Windows SAPI5 fallback
     if sys.platform == "win32":
@@ -1052,15 +1074,12 @@ def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_parti
     img = (top * (1.0 - y_grad) + bot * y_grad).astype(np.uint8)
     img = np.broadcast_to(img, (rh, rw, 3)).copy()
 
-    # Soft volumetric sun / moon / glow orb
+    # Soft volumetric sun / moon / glow orb (1/4-res fast bloom)
     sun_x = int(rw * (0.72 - 0.08 * p)) if setting != "studio" else rw // 2
     sun_y = int(rh * (0.24 if setting in ("garden", "forest", "ocean") else 0.36))
     sun_r = int(min(rw, rh) * (0.34 if style in ("3d", "anime", "cyberpunk") else 0.24))
-    glow_layer = np.zeros_like(img)
     orb_col = (190, 235, 255) if setting in ("garden", "ocean") else accent
-    cv2.circle(glow_layer, (sun_x, sun_y), sun_r, orb_col, -1, cv2.LINE_AA)
-    glow_layer = cv2.GaussianBlur(glow_layer, (0, 0), max(9, sun_r // 2))
-    img = cv2.addWeighted(img, 1.0, glow_layer, 0.52, 0)
+    img = _fast_glow_add(img, sun_x, sun_y, sun_r, orb_col, 0.52)
     if setting in ("sunset", "city", "garden", "cyber"):
         cv2.circle(img, (sun_x, sun_y), max(14, sun_r // 4), (225, 246, 255), -1, cv2.LINE_AA)
 
@@ -1236,11 +1255,9 @@ def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_parti
         body_col = (210, 200, 190)
         head_y = scy - int(unit * 0.55)
         cv2.ellipse(img, (scx, scy + int(unit * 0.2)), (int(unit * 0.68), int(unit * 0.72)), 0, 0, 360, body_col, -1, cv2.LINE_AA)
-        # Glowing warm chest heart light
-        chest_g = np.zeros_like(img)
+        # Glowing warm chest heart light (1/4-res fast bloom)
         cr = int(unit * (0.28 + 0.06 * math.sin(t_local * 5.0)))
-        cv2.circle(chest_g, (scx, scy + int(unit * 0.24)), cr * 2, (120, 210, 255), -1, cv2.LINE_AA)
-        img = cv2.addWeighted(img, 1.0, cv2.GaussianBlur(chest_g, (0, 0), 19), 0.55, 0)
+        img = _fast_glow_add(img, scx, scy + int(unit * 0.24), cr * 2, (120, 210, 255), 0.55)
         cv2.circle(img, (scx, scy + int(unit * 0.24)), max(6, cr // 2), (220, 250, 255), -1, cv2.LINE_AA)
         # Antenna
         cv2.line(img, (scx, head_y - int(unit * 0.45)), (scx, head_y - int(unit * 0.75)), (170, 175, 185), max(2, unit // 18), cv2.LINE_AA)
@@ -1420,10 +1437,15 @@ def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_parti
         grain = n_rng.normal(0.0, 4.5, img.shape).astype(np.float32)
         img = np.clip(img.astype(np.float32) + grain, 0, 255).astype(np.uint8)
     elif style in ("3d", "cyberpunk"):
-        # Soft cinema vignette
-        yy, xx = np.ogrid[:rh, :rw]
-        dist = ((xx - rw * 0.5) / (rw * 0.62)) ** 2 + ((yy - rh * 0.5) / (rh * 0.62)) ** 2
-        vig = np.clip(1.0 - 0.28 * dist, 0.68, 1.0).astype(np.float32)[..., None]
+        # Cached soft cinema vignette mask
+        vig = _VIG_CACHE.get((rw, rh))
+        if vig is None:
+            yy, xx = np.ogrid[:rh, :rw]
+            dist = ((xx - rw * 0.5) / (rw * 0.62)) ** 2 + ((yy - rh * 0.5) / (rh * 0.62)) ** 2
+            vig = np.clip(1.0 - 0.28 * dist, 0.68, 1.0).astype(np.float32)[..., None]
+            if len(_VIG_CACHE) > 8:
+                _VIG_CACHE.clear()
+            _VIG_CACHE[(rw, rh)] = vig
         img = (img.astype(np.float32) * vig).astype(np.uint8)
     elif style == "watercolor":
         img = cv2.addWeighted(img, 0.90, cv2.GaussianBlur(img, (0, 0), 3.0), 0.14, 4)

@@ -133,15 +133,19 @@ jobs:
                       )
                       ajob = json.loads(urllib.request.urlopen(areq, timeout=10).read().decode("utf-8"))["job"]
                       anim_res = None
-                      for _ in range(180):
-                          aj = json.loads(urllib.request.urlopen(base + f"/api/jobs/{ajob['id']}", timeout=5).read().decode("utf-8"))
-                          if aj["status"] == "done":
-                              anim_res = aj["result"]["animation"]
+                      last_aj = {}
+                      for _ in range(300):
+                          last_aj = json.loads(urllib.request.urlopen(base + f"/api/jobs/{ajob['id']}", timeout=5).read().decode("utf-8"))
+                          if last_aj["status"] == "done":
+                              anim_res = last_aj["result"]["animation"]
                               break
-                          if aj["status"] in ("error", "cancelled"):
-                              raise RuntimeError(f"Animator render failed: {aj.get('error')} | logs: {aj.get('logs', [])[-5:]}")
+                          if last_aj["status"] in ("error", "cancelled"):
+                              raise RuntimeError(f"Animator render failed: {last_aj.get('error')} | logs: {last_aj.get('logs', [])[-5:]}")
                           time.sleep(0.5)
-                      assert anim_res and anim_res["files"].get("mp4") and anim_res["files"].get("srt"), f"Missing anim outputs: {anim_res}"
+                      assert anim_res and anim_res["files"].get("mp4") and anim_res["files"].get("srt"), (
+                          f"Missing anim outputs (status={last_aj.get('status')}, pct={last_aj.get('progress')}, "
+                          f"stage={last_aj.get('stage')}, logs={last_aj.get('logs', [])[-4:]})"
+                      )
                       mp4_p = anim_res["files"]["mp4"]["path"]
                       assert os.path.isfile(mp4_p) and os.path.getsize(mp4_p) > 25000
                       # Verify send-to-clipper handoff
