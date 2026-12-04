@@ -11,6 +11,7 @@ Usage (GUI):        python clipforge.py
 Usage (CLI):        python clipforge.py --input video.mp4 --output clips --model base --clips 3
 """
 import argparse
+import faulthandler
 import math
 import os
 import re
@@ -19,9 +20,48 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import traceback
 import wave
 
+# Prevent OpenMP duplicate-library aborts and thread oversubscription in frozen Windows builds
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", str(max(1, min(4, os.cpu_count() or 1))))
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
 APP_NAME = "ClipForge"
+_CRASH_LOG = os.path.join(tempfile.gettempdir(), "clipforge_crash.log")
+try:
+    _crash_fh = open(_CRASH_LOG, "w", encoding="utf-8")
+    faulthandler.enable(file=_crash_fh, all_threads=True)
+except Exception:
+    _crash_fh = None
+
+
+def _disable_win_quickedit():
+    """Prevent accidental clicks in the Windows console from freezing stdout/stderr."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        handle = k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            ENABLE_QUICK_EDIT = 0x0040
+            ENABLE_EXTENDED_FLAGS = 0x0080
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT) | ENABLE_EXTENDED_FLAGS
+            k32.SetConsoleMode(handle, new_mode)
+    except Exception:
+        pass
+
+
+def _fmt_mmss(sec):
+    sec = max(0, int(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 HOOK_RE = re.compile(
     r"(number one|number 1|secret|never|nobody|nothing|you won't believe|unbelievable|"
     r"shocking|insane|crazy|wild|million|billion|trillion|record|world's most|"
@@ -50,11 +90,14 @@ def probe(path):
         dur = 0.0
         w = h = 0
         for s in c.streams:
-            if s.type == "video" and s.duration:
-                dur = float(s.duration * s.time_base)
+            if s.type == "video":
                 w, h = s.codec_context.width, s.codec_context.height
+                if s.duration:
+                    dur = float(s.duration * s.time_base)
             elif s.type == "audio" and s.duration and not dur:
                 dur = float(s.duration * s.time_base)
+        if not dur and c.duration:
+            dur = float(c.duration / av.time_base)
     return dur, w, h
 
 
@@ -63,7 +106,7 @@ def read_wav_mono(path):
     with wave.open(path, "rb") as wf:
         sr = wf.getframerate()
         data = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
-    return data.astype(np.float32) / 32768.0, sr
+    return np.ascontiguousarray(data.astype(np.float32) / np.float32(32768.0)), sr
 
 
 def rms_range(data, sr, a, b):
@@ -90,18 +133,100 @@ def density(data, sr, a, b, thresh=0.02):
 # --------------------------------------------------------------------------- #
 # transcription
 # --------------------------------------------------------------------------- #
-def transcribe(audio, sr, model_size, logf):
+def transcribe(audio, sr, model_size, logf, use_vad=True, cancel_event=None):
     from faster_whisper import WhisperModel
-    logf(f"[1/4] Loading Whisper model '{model_size}' on CPU (first run downloads it, free)...")
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
-    logf("[2/4] Transcribing audio (word timestamps on)...")
-    segments, _info = model.transcribe(audio,
-                                       word_timestamps=True, vad_filter=True)
-    segs = []
-    for s in segments:
-        words = [(float(w.start), float(w.end), w.word) for w in (s.words or [])]
-        segs.append({"start": float(s.start), "end": float(s.end),
-                     "text": s.text.strip(), "words": words})
+    cpu_threads = max(1, min(4, os.cpu_count() or 1))
+    total_dur = len(audio) / float(sr) if sr else 0.0
+    if total_dur <= 0.0:
+        return []
+
+    logf(f"[1/4] Loading Whisper model '{model_size}' on CPU "
+         f"({cpu_threads} threads; first run downloads it, free)...")
+    compute_type = "int8"
+    try:
+        model = WhisperModel(model_size, device="cpu", compute_type=compute_type,
+                             cpu_threads=cpu_threads)
+    except Exception as e:
+        logf(f"      int8 load failed ({e}), retrying with float32...")
+        compute_type = "float32"
+        model = WhisperModel(model_size, device="cpu", compute_type=compute_type,
+                             cpu_threads=cpu_threads)
+
+    logf(f"[2/4] Transcribing {_fmt_mmss(total_dur)} of audio "
+         f"(model='{model_size}', {compute_type}, word timestamps on)...")
+
+    last_tick = [time.monotonic()]
+    started = time.monotonic()
+    stop_hb = threading.Event()
+    phase = ["VAD / initializing"]
+
+    def _heartbeat():
+        while not stop_hb.wait(15.0):
+            now = time.monotonic()
+            if now - last_tick[0] >= 14.0:
+                elapsed = int(now - started)
+                logf(f"      Still working ({phase[0]}, {_fmt_mmss(elapsed)} elapsed) — "
+                     f"CPU transcription can take a few minutes; 'tiny' is fastest.")
+
+    hb = threading.Thread(target=_heartbeat, daemon=True)
+    hb.start()
+
+    def _run_once(vad_enabled):
+        phase[0] = "running VAD" if vad_enabled else "preparing audio"
+        last_tick[0] = time.monotonic()
+        if vad_enabled:
+            logf("      Running voice-activity detection (VAD)...")
+        else:
+            logf("      Transcribing without VAD filter...")
+
+        segments, info = model.transcribe(
+            audio,
+            word_timestamps=True,
+            vad_filter=vad_enabled,
+            beam_size=1,
+            condition_on_previous_text=False,
+        )
+        lang = getattr(info, "language", "?")
+        prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+        vad_dur = float(getattr(info, "duration_after_vad", total_dur) or 0.0)
+        logf(f"      Language: '{lang}' ({prob * 100:.0f}%) | "
+             f"speech audio: {_fmt_mmss(vad_dur)} / {_fmt_mmss(total_dur)}")
+        last_tick[0] = time.monotonic()
+        phase[0] = "decoding speech"
+
+        segs = []
+        last_log = time.monotonic()
+        for s in segments:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            words = [(float(w.start), float(w.end), w.word) for w in (s.words or [])]
+            end_t = float(s.end)
+            segs.append({"start": float(s.start), "end": end_t,
+                         "text": s.text.strip(), "words": words})
+            now = time.monotonic()
+            last_tick[0] = now
+            if now - last_log >= 3.0 or len(segs) == 1:
+                pct = min(100, int((end_t / total_dur) * 100)) if total_dur > 0 else 0
+                logf(f"      Transcribing... {_fmt_mmss(end_t)} / {_fmt_mmss(total_dur)} "
+                     f"({pct}%) — {len(segs)} segment(s)")
+                last_log = now
+        return segs
+
+    try:
+        try:
+            segs = _run_once(use_vad)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            if not use_vad:
+                raise
+            logf(f"      VAD transcription failed ({e}) — retrying without VAD filter...")
+            segs = _run_once(False)
+    finally:
+        stop_hb.set()
+
+    elapsed = int(time.monotonic() - started)
+    logf(f"      Transcription complete: {len(segs)} segment(s) in {_fmt_mmss(elapsed)}.")
     return segs
 
 
@@ -256,7 +381,8 @@ def render_clip(inp, start, end, out, vertical, smart_crop, ass_path, logf):
            "-vf", ",".join(vf) if vf else "null",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", os.path.abspath(out)]
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", cwd=cwd)
     if r.returncode != 0:
         logf("ffmpeg failed:\n" + r.stderr[-1500:])
         return False
@@ -267,7 +393,8 @@ def render_clip(inp, start, end, out, vertical, smart_crop, ass_path, logf):
 # pipeline
 # --------------------------------------------------------------------------- #
 def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
-                 captions=True, vertical=True, smart_crop=True, logf=print):
+                 captions=True, vertical=True, smart_crop=True, logf=print,
+                 use_vad=True, cancel_event=None):
     os.makedirs(outdir, exist_ok=True)
     dur, w, h = probe(inp)
     logf(f"Input: {inp}  ({dur:.1f}s, {w}x{h})")
@@ -276,51 +403,67 @@ def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
         clips = 1
         min_len = max(3.0, dur * 0.9)
     ff = get_ffmpeg()
-    tmpdir = os.path.join(tempfile.mkdtemp(prefix="clipforge_"), )
-    wav = os.path.join(tmpdir, "audio16k.wav")
-    subprocess.run([ff, "-y", "-i", inp, "-vn", "-ac", "1", "-ar", "16000",
-                    "-c:a", "pcm_s16le", wav], capture_output=True, check=True)
-    data, sr = read_wav_mono(wav)
-
-    segs = []
-    used_whisper = True
+    tmpdir = tempfile.mkdtemp(prefix="clipforge_")
     try:
-        segs = transcribe(data, sr, model, logf)
-    except Exception as e:
-        logf(f"Whisper unavailable ({e}) - falling back to speech-energy scoring, no captions.")
-        used_whisper = False
-    if not segs:
-        logf("No speech detected - cutting by speech energy instead.")
-        used_whisper = False
-    if not segs:
-        segs = _fallback_segments(data, sr)
+        wav = os.path.join(tmpdir, "audio16k.wav")
+        logf("Extracting 16 kHz mono audio...")
+        r = subprocess.run(
+            [ff, "-y", "-i", inp, "-vn", "-ac", "1", "-ar", "16000",
+             "-c:a", "pcm_s16le", wav],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        if r.returncode != 0 or not os.path.exists(wav):
+            raise RuntimeError("Audio extraction failed:\n" + r.stderr[-1000:])
+        data, sr = read_wav_mono(wav)
 
-    cands = score_windows(segs, data, sr, min(min_len, max(3.0, dur)), max(min_len + 30, max_len))
-    cands = cands[:clips]
-    if not cands:
-        cands = [{"start": 0.0, "end": min(dur, max_len), "score": 0, "text": ""}]
-    cands.sort(key=lambda c: c["start"])
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Cancelled by user.")
 
-    made = []
-    for i, c in enumerate(cands, 1):
-        logf(f"[3/4] Rendering clip {i}/{len(cands)}  {c['start']:.1f}s -> {c['end']:.1f}s  "
-             f"(score {c['score']:.2f})")
-        stem = os.path.splitext(os.path.basename(inp))[0]
-        out = os.path.join(outdir, f"{stem}_clip{i}_{int(c['start'])}s_{int(c['end'] - c['start'])}s.mp4")
-        ass = None
-        if captions and used_whisper:
-            words = []
-            for s in segs:
-                if c["start"] - 0.5 <= s["start"] <= c["end"]:
-                    words.extend(s["words"])
-            if words:
-                ass = os.path.join(tmpdir, f"clip{i}.ass")
-                build_ass(words, c["start"], c["end"], ass)
-        ok = render_clip(inp, c["start"], c["end"], out, vertical, smart_crop, ass, logf)
-        if ok:
-            made.append(out)
-            logf(f"      saved {out}")
-    shutil.rmtree(tmpdir, ignore_errors=True)
+        segs = []
+        used_whisper = True
+        try:
+            segs = transcribe(data, sr, model, logf,
+                              use_vad=use_vad, cancel_event=cancel_event)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            logf(f"Whisper unavailable ({e}) - falling back to speech-energy scoring, no captions.")
+            used_whisper = False
+        if not segs:
+            logf("No speech detected - cutting by speech energy instead.")
+            used_whisper = False
+        if not segs:
+            segs = _fallback_segments(data, sr)
+
+        cands = score_windows(segs, data, sr, min(min_len, max(3.0, dur)), max(min_len + 30, max_len))
+        cands = cands[:clips]
+        if not cands:
+            cands = [{"start": 0.0, "end": min(dur, max_len), "score": 0, "text": ""}]
+        cands.sort(key=lambda c: c["start"])
+
+        made = []
+        for i, c in enumerate(cands, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            logf(f"[3/4] Rendering clip {i}/{len(cands)}  {c['start']:.1f}s -> {c['end']:.1f}s  "
+                 f"(score {c['score']:.2f})")
+            stem = os.path.splitext(os.path.basename(inp))[0]
+            out = os.path.join(outdir, f"{stem}_clip{i}_{int(c['start'])}s_{int(c['end'] - c['start'])}s.mp4")
+            ass = None
+            if captions and used_whisper:
+                words = []
+                for s in segs:
+                    if c["start"] - 0.5 <= s["start"] <= c["end"]:
+                        words.extend(s["words"])
+                if words:
+                    ass = os.path.join(tmpdir, f"clip{i}.ass")
+                    build_ass(words, c["start"], c["end"], ass)
+            ok = render_clip(inp, c["start"], c["end"], out, vertical, smart_crop, ass, logf)
+            if ok:
+                made.append(out)
+                logf(f"      saved {out}")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
     logf(f"[4/4] Done. {len(made)} clip(s) in {outdir}")
     return made
 
@@ -360,9 +503,11 @@ def cli(argv=None):
     p.add_argument("--no-captions", action="store_true")
     p.add_argument("--no-vertical", action="store_true")
     p.add_argument("--no-smart-crop", action="store_true")
+    p.add_argument("--no-vad", action="store_true")
     a = p.parse_args(argv)
     run_pipeline(a.input, a.output, a.model, a.clips, a.min_len, a.max_len,
-                 not a.no_captions, not a.no_vertical, not a.no_smart_crop, logf=print)
+                 not a.no_captions, not a.no_vertical, not a.no_smart_crop,
+                 logf=lambda m: print(m, flush=True), use_vad=not a.no_vad)
     return 0
 
 
@@ -374,12 +519,16 @@ def gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    _disable_win_quickedit()
+    _DONE = object()
+
     class App:
         def __init__(self, root):
             self.root = root
             root.title(f"{APP_NAME} - free AI clipper")
-            root.geometry("720x560")
+            root.geometry("740x580")
             self.q = queue.Queue()
+            self.cancel_event = None
             frm = ttk.Frame(root, padding=12)
             frm.pack(fill="both", expand=True)
             self.vars = {}
@@ -413,14 +562,22 @@ def gui():
             self.vars["captions"] = tk.BooleanVar(value=True)
             self.vars["vertical"] = tk.BooleanVar(value=True)
             self.vars["smart"] = tk.BooleanVar(value=True)
+            self.vars["vad"] = tk.BooleanVar(value=True)
             ttk.Checkbutton(opt, text="Burn captions", variable=self.vars["captions"]
                             ).grid(row=2, column=0, sticky="w", pady=(6, 0))
             ttk.Checkbutton(opt, text="Vertical 9:16", variable=self.vars["vertical"]
                             ).grid(row=2, column=1, sticky="w", pady=(6, 0))
             ttk.Checkbutton(opt, text="Face-aware crop", variable=self.vars["smart"]
-                            ).grid(row=2, column=2, sticky="w", pady=(6, 0), columnspan=2)
-            self.btn = ttk.Button(frm, text="Start clipping", command=self.start)
-            self.btn.grid(row=3, column=0, columnspan=3, pady=8)
+                            ).grid(row=2, column=2, sticky="w", pady=(6, 0))
+            ttk.Checkbutton(opt, text="VAD filter", variable=self.vars["vad"]
+                            ).grid(row=2, column=3, sticky="w", pady=(6, 0), padx=(8, 0))
+            btn_row = ttk.Frame(frm)
+            btn_row.grid(row=3, column=0, columnspan=3, pady=8)
+            self.btn = ttk.Button(btn_row, text="Start clipping", command=self.start)
+            self.btn.pack(side="left", padx=4)
+            self.cancel_btn = ttk.Button(btn_row, text="Cancel", command=self.cancel,
+                                         state="disabled")
+            self.cancel_btn.pack(side="left", padx=4)
             self.logw = tk.Text(frm, height=16, wrap="word", state="disabled")
             self.logw.grid(row=4, column=0, columnspan=3, sticky="nsew")
             frm.rowconfigure(4, weight=1)
@@ -441,6 +598,10 @@ def gui():
             try:
                 while True:
                     msg = self.q.get_nowait()
+                    if msg is _DONE:
+                        self.btn.configure(state="normal")
+                        self.cancel_btn.configure(state="disabled")
+                        continue
                     self.logw.configure(state="normal")
                     self.logw.insert("end", msg + "\n")
                     self.logw.see("end")
@@ -449,35 +610,64 @@ def gui():
                 pass
             self.root.after(150, self.poll)
 
+        def cancel(self):
+            if self.cancel_event is not None:
+                self.cancel_event.set()
+                self.cancel_btn.configure(state="disabled")
+                self.log("Cancelling after current step...")
+
         def start(self):
             inp = self.vars["input"].get()
             if not inp or not os.path.exists(inp):
                 messagebox.showerror(APP_NAME, "Pick a video file first.")
                 return
             out = self.vars["output"].get() or os.path.join(os.path.dirname(inp), "clips")
+            try:
+                cfg = {
+                    "model": self.vars["model"].get(),
+                    "clips": int(self.vars["clips"].get()),
+                    "min_len": float(self.vars["minlen"].get()),
+                    "max_len": float(self.vars["maxlen"].get()),
+                    "captions": bool(self.vars["captions"].get()),
+                    "vertical": bool(self.vars["vertical"].get()),
+                    "smart_crop": bool(self.vars["smart"].get()),
+                    "use_vad": bool(self.vars["vad"].get()),
+                }
+            except ValueError as e:
+                messagebox.showerror(APP_NAME, f"Invalid setting: {e}")
+                return
+            self.cancel_event = threading.Event()
             self.btn.configure(state="disabled")
-            threading.Thread(target=self.worker, args=(inp, out), daemon=True).start()
+            self.cancel_btn.configure(state="normal")
+            threading.Thread(
+                target=self.worker, args=(inp, out, cfg, self.cancel_event), daemon=True
+            ).start()
 
-        def worker(self, inp, out):
+        def worker(self, inp, out, cfg, cancel_event):
             try:
                 made = run_pipeline(
                     inp, out,
-                    model=self.vars["model"].get(),
-                    clips=int(self.vars["clips"].get()),
-                    min_len=float(self.vars["minlen"].get()),
-                    max_len=float(self.vars["maxlen"].get()),
-                    captions=self.vars["captions"].get(),
-                    vertical=self.vars["vertical"].get(),
-                    smart_crop=self.vars["smart"].get(),
+                    model=cfg["model"],
+                    clips=cfg["clips"],
+                    min_len=cfg["min_len"],
+                    max_len=cfg["max_len"],
+                    captions=cfg["captions"],
+                    vertical=cfg["vertical"],
+                    smart_crop=cfg["smart_crop"],
+                    use_vad=cfg["use_vad"],
+                    cancel_event=cancel_event,
                     logf=self.log)
                 self.log("")
                 self.log("DONE. Clips:")
                 for m in made:
                     self.log("  " + m)
+            except InterruptedError:
+                self.log("Cancelled.")
             except Exception as e:  # noqa: BLE001
                 self.log(f"ERROR: {e}")
+                self.log(traceback.format_exc())
             finally:
-                self.root.after(0, lambda: self.btn.configure(state="normal"))
+                self.q.put(_DONE)
 
     root = tk.Tk()
     App(root)
