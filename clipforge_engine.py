@@ -636,21 +636,612 @@ def _make_hook(first_text):
     return first_sent
 
 
-def _make_hashtags(text, topic_prompt="", limit=5):
-    words = re.findall(r"[a-zA-Z]{4,}", f"{topic_prompt} {text}".lower())
-    counts = Counter(w for w in words if w not in STOPWORDS)
-    tags = [f"#{w}" for w, _ in counts.most_common(limit)]
-    defaults = ["#shorts", "#reels", "#clips"]
-    for d in defaults:
-        if len(tags) < limit and d not in tags:
-            tags.append(d)
+CAPTION_PLATFORMS = ["all", "tiktok", "reels", "shorts", "x", "linkedin"]
+CAPTION_TONES = ["viral", "debate", "story", "clean"]
+
+# Curated niche taxonomy: keywords/phrases -> (display label, popular high-reach hashtags)
+NICHE_TAXONOMY = [
+    ("ai_tech", "AI & Tech",
+     {"ai", "chatgpt", "openai", "claude", "gemini", "llm", "whisper", "model", "machine learning",
+      "artificial intelligence", "neural", "automation", "agent", "local ai", "offline", "gpu",
+      "software", "code", "coding", "developer", "developers", "programming", "engineer",
+      "open source", "opensource", "github", "linux", "cloud", "aws", "server", "servers",
+      "privacy", "security", "cybersecurity", "sovereignty", "digital sovereignty", "encryption",
+      "saas", "api", "app", "tech", "technology", "hardware", "laptop", "computer", "algorithm",
+      "data", "database", "hacker", "hackers", "contributors", "self host", "self hosted"},
+     ["#ai", "#tech", "#artificialintelligence", "#software", "#coding", "#opensource", "#technews", "#developer", "#privacy"]),
+    ("business", "Business & Startups",
+     {"business", "startup", "startups", "founder", "founders", "company", "companies", "ceo",
+      "revenue", "profit", "margin", "customer", "customers", "client", "clients", "scaling",
+      "scale", "employee", "employees", "funding", "funded", "investor", "investors", "vc",
+      "bootstrap", "bootstrapped", "agency", "b2b", "enterprise", "hiring", "hire", "team",
+      "leadership", "management", "product", "market", "competitor", "acquisition", "exit",
+      "strategy", "operations", "organization", "organizations", "commercial"},
+     ["#entrepreneur", "#business", "#startup", "#founder", "#businesstips", "#leadership", "#entrepreneurship", "#smallbusiness"]),
+    ("finance", "Money & Investing",
+     {"money", "dollar", "dollars", "million", "billion", "trillion", "price", "pricing",
+      "income", "salary", "wealth", "rich", "poor", "invest", "investing", "investment",
+      "stock", "stocks", "crypto", "bitcoin", "ethereum", "real estate", "mortgage", "debt",
+      "tax", "taxes", "budget", "saving", "savings", "credit", "passive income", "roi",
+      "cashflow", "dividend", "portfolio", "economy", "inflation", "bank", "financial"},
+     ["#personalfinance", "#money", "#investing", "#wealth", "#financetips", "#moneymindset", "#financialfreedom"]),
+    ("creator", "Content & Marketing",
+     {"viral", "views", "youtube", "tiktok", "instagram", "reels", "shorts", "content",
+      "creator", "creators", "thumbnail", "hook", "hooks", "caption", "captions", "subtitle",
+      "editing", "editor", "video", "videos", "upload", "uploading", "watermark", "audience",
+      "subscriber", "subscribers", "follower", "followers", "marketing", "sales", "copywriting",
+      "branding", "brand", "seo", "growth", "ads", "funnel", "conversion", "retention",
+      "pacing", "engagement", "posting", "short form", "clip", "clips"},
+     ["#contentcreator", "#videomarketing", "#creatortips", "#socialmediamarketing", "#videoediting", "#marketingtips", "#growthhacks"]),
+    ("podcast", "Podcast & Interviews",
+     {"podcast", "interview", "interviews", "guest", "host", "episode", "conversation",
+      "debate", "opinion", "unpopular", "perspective", "mic", "studio", "talk", "asked"},
+     ["#podcast", "#podcastclips", "#interview", "#podcasting", "#clips"]),
+    ("mindset", "Mindset & Productivity",
+     {"habit", "habits", "discipline", "focus", "routine", "morning", "mindset", "success",
+      "failure", "fail", "goal", "goals", "productivity", "productive", "procrastination",
+      "burnout", "motivation", "confidence", "consistency", "consistent", "stress", "anxiety",
+      "time management", "deep work", "comfort zone", "resilience", "patience", "effort"},
+     ["#mindset", "#productivity", "#selfimprovement", "#motivation", "#habits", "#discipline", "#successmindset"]),
+    ("career", "Career & Learning",
+     {"career", "job", "jobs", "resume", "college", "degree", "university", "learn", "learning",
+      "skill", "skills", "study", "student", "teacher", "book", "books", "advice", "mentor",
+      "promotion", "remote", "freelance", "freelancer", "internship", "layoff", "workplace"},
+     ["#careertips", "#careeradvice", "#learning", "#edutok", "#skills", "#worklife"]),
+    ("fitness", "Health & Fitness",
+     {"workout", "gym", "muscle", "protein", "diet", "nutrition", "calorie", "calories",
+      "weight", "fat", "cardio", "running", "sleep", "recovery", "health", "healthy",
+      "doctor", "brain", "dopamine", "fasting", "supplement", "fitness", "training", "strength",
+      "longevity", "metabolism", "testosterone", "steps", "lift", "lifting"},
+     ["#fitness", "#health", "#workout", "#gym", "#nutrition", "#healthtips", "#wellness", "#fitnesstips"]),
+    ("relationships", "Relationships & Psychology",
+     {"relationship", "relationships", "dating", "marriage", "love", "partner", "friend",
+      "friends", "family", "communication", "trust", "psychology", "emotion", "emotional",
+      "boundary", "boundaries", "toxic", "parenting", "therapy", "breakup", "respect"},
+     ["#relationships", "#psychology", "#datingadvice", "#communication", "#mentalhealth", "#relationshipadvice"]),
+    ("gaming", "Gaming & Streaming",
+     {"game", "gaming", "gamer", "twitch", "stream", "streamer", "streaming", "esports",
+      "fps", "clutch", "ranked", "boss", "nerf", "buff", "minecraft", "fortnite", "valorant",
+      "gta", "playstation", "xbox", "nintendo", "steam", "lobby", "kill", "match", "vod"},
+     ["#gaming", "#gamer", "#gamingclips", "#twitch", "#streamer", "#esports", "#gameplay"]),
+    ("comedy", "Comedy & Stories",
+     {"funny", "laugh", "laughing", "joke", "comedy", "hilarious", "prank", "meme", "crazy",
+      "wild", "storytime", "awkward", "embarrassing", "reaction", "movie", "film", "music",
+      "song", "concert", "celebrity", "roast", "banter"},
+     ["#comedy", "#funny", "#storytime", "#entertainment", "#relatable", "#humor"]),
+    ("sports", "Sports",
+     {"football", "soccer", "basketball", "nba", "nfl", "ufc", "mma", "boxing", "tennis",
+      "formula", "cricket", "baseball", "championship", "coach", "athlete", "playoffs",
+      "premier league", "world cup", "trophy", "league", "stadium", "score", "season"},
+     ["#sports", "#athlete", "#sportsnews", "#highlights", "#sportsclips"]),
+    ("news", "News & Society",
+     {"government", "politics", "political", "politicians", "policy", "president", "election",
+      "law", "court", "regulation", "country", "countries", "europe", "war", "climate",
+      "society", "history", "culture", "global", "rights", "geopolitics", "sanctions",
+      "espionage", "sovereign", "account", "accounts", "switch off", "switched off"},
+     ["#news", "#worldnews", "#currentevents", "#politics", "#commentary", "#techpolicy"]),
+    ("food", "Food & Cooking",
+     {"recipe", "recipes", "cook", "cooking", "chef", "kitchen", "food", "meal", "bake",
+      "baking", "restaurant", "taste", "flavor", "ingredient", "ingredients", "spicy",
+      "chicken", "pasta", "steak", "coffee", "breakfast", "dinner", "dessert"},
+     ["#cooking", "#foodie", "#recipe", "#foodtok", "#easyrecipes", "#chef"]),
+    ("faith", "Faith & Philosophy",
+     {"god", "faith", "church", "bible", "prayer", "sermon", "jesus", "spiritual", "soul",
+      "purpose", "meaning", "wisdom", "stoic", "stoicism", "philosophy", "grace", "blessing",
+      "grateful", "gratitude", "peace", "truth"},
+     ["#faith", "#wisdom", "#philosophy", "#inspiration", "#purpose", "#mindfulness"]),
+    ("travel", "Travel & Lifestyle",
+     {"travel", "flight", "hotel", "city", "trip", "vacation", "adventure", "passport",
+      "airport", "beach", "mountain", "lifestyle", "vlog", "living", "apartment", "explore"},
+     ["#travel", "#lifestyle", "#traveltips", "#vlog", "#adventure", "#explore"]),
+    ("design", "Design & Creative",
+     {"design", "designer", "architecture", "art", "photography", "camera", "lighting",
+      "color", "typography", "aesthetic", "creative", "portfolio", "cinematic", "color grade"},
+     ["#design", "#creative", "#photography", "#filmmaking", "#aesthetic"]),
+]
+
+# Multi-word phrases mapped directly to clean popular compound hashtags
+PHRASE_HASHTAGS = [
+    ("open source", "#opensource"),
+    ("local ai", "#localai"),
+    ("digital sovereignty", "#digitalsovereignty"),
+    ("machine learning", "#machinelearning"),
+    ("artificial intelligence", "#artificialintelligence"),
+    ("personal finance", "#personalfinance"),
+    ("passive income", "#passiveincome"),
+    ("real estate", "#realestate"),
+    ("short form", "#shortformcontent"),
+    ("viral shorts", "#viralshorts"),
+    ("side hustle", "#sidehustle"),
+    ("cold email", "#coldemail"),
+    ("deep work", "#deepwork"),
+    ("mental health", "#mentalhealth"),
+    ("self improvement", "#selfimprovement"),
+    ("content creation", "#contentcreation"),
+    ("video editing", "#videoediting"),
+    ("social media", "#socialmedia"),
+    ("cloud computing", "#cloudcomputing"),
+    ("big tech", "#bigtech"),
+    ("no watermark", "#nowatermark"),
+    ("zero funding", "#bootstrapped"),
+    ("dead air", "#videoediting"),
+    ("word by word", "#captions"),
+    ("hiring story", "#hiring"),
+    ("pricing advice", "#pricingstrategy"),
+    ("funny moments", "#funnymoments"),
+    ("premier league", "#premierleague"),
+    ("world cup", "#worldcup"),
+    ("world record", "#worldrecord"),
+    ("time management", "#timemanagement"),
+    ("remote work", "#remotework"),
+]
+
+# Extra generic verbs/adverbs/fillers to keep out of clip-specific hashtags
+GENERIC_TAG_WORDS = STOPWORDS | {
+    "thought", "think", "thinking", "started", "start", "starting", "begin", "beginning",
+    "wrote", "write", "writing", "happens", "happened", "happen", "happening", "switch",
+    "switched", "believe", "definitely", "totally", "probably", "maybe", "always", "never",
+    "nobody", "nothing", "everyone", "someone", "anyone", "everybody", "somebody",
+    "anything", "another", "other", "others", "every", "first", "second", "third",
+    "already", "without", "through", "between", "against", "under", "until", "while",
+    "since", "during", "around", "before", "after", "today", "tomorrow", "yesterday",
+    "years", "year", "months", "month", "weeks", "week", "days", "day", "hours", "hour",
+    "minutes", "minute", "seconds", "second", "becomes", "became", "become", "comes",
+    "coming", "doing", "having", "using", "used", "working", "worked", "work", "works",
+    "looking", "look", "looked", "getting", "taking", "making", "giving", "give", "gave",
+    "finding", "find", "found", "keeping", "keep", "kept", "putting", "seeing", "seen",
+    "waiting", "wait", "feeling", "feel", "felt", "needing", "need", "needs", "needed",
+    "wanting", "want", "wants", "wanted", "telling", "tell", "tells", "told", "saying",
+    "said", "says", "talking", "talk", "talks", "talked", "trying", "tried", "tries",
+    "shows", "show", "showed", "means", "meant", "matters", "matter", "mattered",
+    "called", "calls", "going", "gone", "went", "knows", "knew", "known", "single",
+    "whole", "many", "most", "much", "more", "less", "better", "best", "worst", "worse",
+    "good", "great", "little", "large", "larger", "small", "smaller", "long", "longer",
+    "short", "high", "higher", "different", "same", "important", "interesting", "clear",
+    "real", "true", "hard", "easy", "fast", "slow", "simple", "complicated", "completely",
+    "suddenly", "overnight", "especially", "exactly", "basically", "simply", "actually",
+    "however", "therefore", "though", "although", "whether", "either", "neither",
+    "instead", "rather", "quite", "pretty", "enough", "almost", "nearly", "worth",
+    "number", "percent", "million", "billion", "thousand", "hundred", "twenty", "thirty",
+    "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "four", "five", "seven",
+    "eight", "nine", "else", "does", "doesn", "isn", "wasn", "weren", "haven", "hasn",
+    "couldn", "wouldn", "shouldn", "must", "might", "shall", "these", "those", "whose",
+    "which", "whom", "ever", "both", "each", "such", "own", "self", "ours", "yours",
+    "theirs", "myself", "yourself", "themselves", "ourselves", "part", "place", "point",
+    "fact", "case", "idea", "kind", "type", "form", "side", "line", "turn", "turns",
+    "live", "away", "open", "close", "drop", "drops", "lose", "lost", "reach", "reached",
+    "stay", "stays", "drive", "drives", "full", "free", "secret", "crazy", "wild",
+    "insane", "shocking", "unbelievable", "control", "controls", "computer", "files",
+    "server", "own", "someone", "some", "over", "into", "onto", "upon", "off", "out",
+    "build", "building", "built", "stop", "stopped", "stopping", "extra", "break",
+    "breaking", "broken", "skip", "skipping", "skipped", "international", "national",
+    "general", "special", "local", "global", "forever", "sudden", "entire", "final",
+    "alive", "left", "kill", "kills", "tank", "tanks", "stall", "stalls", "raise",
+    "raised", "drop", "dropped", "triple", "tripled", "double", "doubled", "launch",
+    "launched", "ignore", "ignored", "access", "change", "changed", "across",
+    "criminal", "court", "office", "department", "center", "centre", "committee",
+    "united", "states", "south", "north", "east", "west", "shorts",
+}
+
+PLATFORM_DISCOVERY_TAGS = {
+    "all": ["#shorts", "#reels", "#fyp", "#viral"],
+    "tiktok": ["#fyp", "#foryou", "#tiktok", "#learnontiktok"],
+    "reels": ["#reels", "#instagramreels", "#explorepage", "#viralreels"],
+    "shorts": ["#shorts", "#youtubeshorts", "#ytshorts", "#viralshorts"],
+    "x": [],
+    "linkedin": ["#insights", "#innovation", "#video"],
+}
+
+EDU_NICHES = {"ai_tech", "business", "finance", "creator", "career", "mindset", "fitness", "design"}
+
+
+def _clean_sentence(s):
+    return re.sub(r"\s+", " ", (s or "").strip()).strip(" ,;:-")
+
+
+def _split_sentences(text):
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return []
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    return [_clean_sentence(p) for p in parts if len(_clean_sentence(p).split()) >= 3]
+
+
+def _extract_key_stat(text):
+    """Find the most compelling concrete figure + unit/noun phrase in the clip."""
+    m = re.search(
+        r"(\$[\d,.]+(?:\s*(?:k|m|b|million|billion|thousand))?|"
+        r"\b\d[\d,.]*(?:\s*(?:percent|%|million|billion|thousand|years?|months?|days?|minutes?|hours?|x|contributors?|employees?|people|users?|clients?|customers?|founders?|dollars?))\b)",
+        text or "",
+        re.I,
+    )
+    return _clean_sentence(m.group(0)) if m else ""
+
+
+def detect_clip_niches(text, topic_prompt="", title=""):
+    """Return sorted list of (niche_id, label, score, popular_tags) matched to this clip."""
+    blob = f" {topic_prompt} {topic_prompt} {title} {text} ".lower()
+    blob_norm = re.sub(r"[^a-z0-9\s]+", " ", blob)
+    tokens = set(blob_norm.split())
+    scored = []
+    for nid, label, kw_set, tags in NICHE_TAXONOMY:
+        hits = 0.0
+        for kw in kw_set:
+            if " " in kw:
+                if f" {kw} " in f" {blob_norm} ":
+                    hits += 2.2
+            elif kw in tokens:
+                hits += 1.0
+        if hits > 0:
+            scored.append((nid, label, hits, tags))
+    scored.sort(key=lambda x: (-x[2], x[0]))
+    return scored
+
+
+def generate_hashtags(text, topic_prompt="", title="", platform="all", limit=None):
+    """Generate a balanced 3-tier hashtag set: specific clip tags + popular niche tags + platform tags."""
+    plat = str(platform or "all").strip().lower()
+    if plat not in PLATFORM_DISCOVERY_TAGS:
+        plat = "all"
+    if limit is None:
+        limit = 3 if plat == "x" else (5 if plat == "linkedin" else 8)
+    limit = max(2, min(12, int(limit)))
+
+    tags = []
+    seen = set()
+
+    def _add(tag):
+        t = "#" + re.sub(r"[^a-zA-Z0-9]+", "", str(tag or "").lstrip("#")).lower()
+        if len(t) < 3 or len(t) > 28 or t in seen:
+            return False
+        seen.add(t)
+        tags.append(t)
+        return True
+
+    combined = f"{topic_prompt} {title} {text}"
+    low_norm = " " + re.sub(r"[^a-z0-9\s]+", " ", combined.lower()) + " "
+
+    # Tier 1a: High-value compound phrases directly in this clip
+    specific_added = 0
+    max_specific = 1 if plat == "x" else 2
+    for phrase, htag in PHRASE_HASHTAGS:
+        if f" {phrase} " in low_norm:
+            if _add(htag):
+                specific_added += 1
+            if specific_added >= max_specific:
+                break
+
+    # Tier 1b: Named brands / proper nouns inside the transcript (mid-sentence capitalized words)
+    if specific_added < (2 if plat == "x" else 2):
+        for sent in _split_sentences(f"{title}. {text}"):
+            toks = sent.split()
+            for tok in toks[1:]:
+                clean = re.sub(r"[^a-zA-Z0-9]", "", tok)
+                if (
+                    len(clean) >= 3
+                    and (clean[0].isupper() or clean.isupper())
+                    and clean.lower() not in GENERIC_TAG_WORDS
+                    and not clean.isdigit()
+                ):
+                    if _add(clean):
+                        specific_added += 1
+                    if specific_added >= 2:
+                        break
+            if specific_added >= 2:
+                break
+
+    # Tier 1c: Topic prompt keywords explicitly requested by user
+    if topic_prompt and plat != "x":
+        for tok in re.findall(r"[a-zA-Z]{3,}", str(topic_prompt).lower()):
+            if tok not in GENERIC_TAG_WORDS and specific_added < 3:
+                if _add(tok):
+                    specific_added += 1
+
+    # Tier 2: Popular high-reach niche tags matched to the clip's top 1-2 niches
+    niches = detect_clip_niches(text, topic_prompt, title)
+    plat_reserve = 0 if plat == "x" else (1 if plat == "linkedin" else 2)
+    niche_budget = max(1, limit - len(tags) - plat_reserve)
+    niche_added = 0
+    for n_idx, (_nid, _label, _sc, ntags) in enumerate(niches[:2]):
+        if len(niches) == 1:
+            cap_here = niche_budget
+        elif n_idx == 0:
+            cap_here = max(1, (niche_budget + 1) // 2)
+        else:
+            cap_here = niche_budget - niche_added
+        taken = 0
+        for nt in ntags:
+            if niche_added >= niche_budget or taken >= cap_here or len(tags) >= limit - plat_reserve:
+                break
+            if _add(nt):
+                niche_added += 1
+                taken += 1
+
+    # Guarantee at least 1 flagship tag from the top niche on ultra-short platforms like X
+    if niches and plat == "x" and len(tags) >= limit:
+        top_tags = set(niches[0][3])
+        if not any(t in top_tags for t in tags):
+            tags[-1] = niches[0][3][0]
+
+    # Fallback domain words only if niche tags didn't already fill the budget
+    if len(tags) < max(2, limit - plat_reserve):
+        counts = Counter(
+            w for w in re.findall(r"[a-zA-Z]{4,}", combined.lower())
+            if w not in GENERIC_TAG_WORDS
+        )
+        for w, _cnt in counts.most_common(6):
+            if len(tags) >= limit - plat_reserve:
+                break
+            _add(w)
+
+    # Tier 3: Platform-tuned high-volume discovery tags
+    plat_tags = list(PLATFORM_DISCOVERY_TAGS.get(plat, []))
+    if plat == "tiktok" and niches and niches[0][0] in EDU_NICHES:
+        plat_tags = ["#learnontiktok", "#fyp", "#foryou", "#tiktok"]
+    elif plat == "linkedin" and niches:
+        plat_tags = ["#insights", "#futureofwork", "#leadership"]
+    for pt in plat_tags:
+        if len(tags) >= limit:
+            break
+        _add(pt)
+
+    # Top up with secondary niche tags if still under budget
+    if len(tags) < limit and niches:
+        for _nid, _label, _sc, ntags in niches[:2]:
+            for nt in ntags:
+                if len(tags) >= limit:
+                    break
+                _add(nt)
+
     return tags[:limit]
 
 
-def _make_social_caption(title, hook, text, topic_prompt=""):
-    tags = " ".join(_make_hashtags(text, topic_prompt, limit=5))
-    body = title if title.lower() == hook.lower() else f"{title}\n\n{hook}"
-    return f"{body}\n\n{tags}".strip()
+def _is_distinct_sentence(cand, avoid_text):
+    cl = (cand or "").strip().lower()
+    al = (avoid_text or "").strip().lower().rstrip(".")
+    if not cl:
+        return False
+    prefix = al[:32]
+    if len(prefix) >= 16 and (cl.startswith(prefix) or al.startswith(cl[:32])):
+        return False
+    sw = set(re.findall(r"[a-z0-9]{3,}", cl))
+    aw = set(re.findall(r"[a-z0-9]{3,}", al))
+    if not sw or not aw:
+        return True
+    overlap = len(sw & aw)
+    if overlap / float(min(len(sw), len(aw))) > 0.55:
+        return False
+    return len(sw - aw) >= 3
+
+
+def _pick_distinct_sentence(sents, avoid_text, prefer_re=None, from_end=False):
+    pool = list(reversed(sents)) if from_end else list(sents)
+    if prefer_re is not None:
+        for s in pool:
+            if prefer_re.search(s) and _is_distinct_sentence(s, avoid_text):
+                return s
+    for s in pool:
+        if _is_distinct_sentence(s, avoid_text):
+            return s
+    return ""
+
+
+_DANGLING_TAIL = frozenset({
+    "and", "or", "but", "the", "a", "an", "to", "of", "in", "on", "at", "for",
+    "with", "by", "from", "that", "which", "who", "when", "while", "if",
+    "because", "so", "as", "into", "than", "then",
+})
+
+
+def _strip_dangling_tail(text):
+    parts = text.rstrip(",;:- ").split()
+    while len(parts) > 3 and re.sub(r"[^a-z]", "", parts[-1].lower()) in _DANGLING_TAIL:
+        parts.pop()
+    return " ".join(parts).rstrip(",;:- ")
+
+
+def _trim_sentence(s, max_chars=125):
+    s = _clean_sentence(s)
+    if not s:
+        return ""
+    if len(s) <= max_chars:
+        if s[-1] not in ".!?":
+            trimmed = _strip_dangling_tail(s)
+            if trimmed != s.rstrip(",;:- "):
+                return trimmed + "..."
+        return s
+    cut = _strip_dangling_tail(s[:max_chars].rsplit(" ", 1)[0])
+    return cut + "..."
+
+
+def generate_social_caption(title, hook, text, topic_prompt="", platform="all",
+                            tone="viral", variant=0):
+    """Generate a tailored, scroll-stopping social post caption + 3-tier viral hashtags."""
+    plat = str(platform or "all").strip().lower()
+    if plat not in PLATFORM_DISCOVERY_TAGS:
+        plat = "all"
+    tn = str(tone or "viral").strip().lower()
+    if tn not in CAPTION_TONES:
+        tn = "viral"
+    v = int(variant or 0)
+
+    clean_text = re.sub(r"\s+", " ", (text or "").strip())
+    clean_title = _clean_sentence(title) or "Watch till the end"
+    clean_hook = _clean_sentence(hook) or clean_title
+    sents = _split_sentences(clean_text)
+    stat = _extract_key_stat(clean_text)
+    niches = detect_clip_niches(clean_text, topic_prompt, clean_title)
+    top_niche = niches[0][0] if niches else "general"
+
+    # Extract sharpest question, secret/contrarian line, and payoff sentence
+    question_sent = next((s for s in sents if "?" in s and len(s) <= 130), "")
+    contrarian_re = re.compile(r"\b(most people|actually|truth is|mistake|stop doing|nobody tells|never|wrong|myth|secret)\b", re.I)
+    warning_re = re.compile(r"\b(lose control|switch off|switched off|risk|danger|warning|careful|too late|ban|mistake|fail)\b", re.I)
+    contrarian_sent = next((s for s in sents if contrarian_re.search(s)), "")
+    is_warning = bool(warning_re.search(clean_text))
+    is_listicle = bool(re.search(r"\b(three|two|four|five|3|4|5)\s+(things?|steps?|rules?|reasons?|tips?|ways?|habits?|mistakes?)\b", clean_text, re.I))
+
+    # Pick core hook line tailored to the clip's strongest rhetorical signal
+    hook_options = []
+    if question_sent:
+        hook_options.append(_trim_sentence(question_sent, 105))
+    if contrarian_sent and len(contrarian_sent) <= 112:
+        hook_options.append(_trim_sentence(contrarian_sent, 108))
+    elif contrarian_sent and ":" in contrarian_sent:
+        head_part = contrarian_sent.split(":", 1)[0].strip()
+        if 18 <= len(head_part) <= 95:
+            hook_options.append(head_part)
+    if stat and stat.lower() not in clean_title.lower():
+        hook_options.append(_trim_sentence(f"{clean_title} ({stat}).", 105))
+    if is_warning and question_sent:
+        hook_options.append(_trim_sentence(f"Nobody talks about this: {question_sent}", 108))
+    if is_listicle:
+        hook_options.append(_trim_sentence(f"Save this: {clean_title}", 105))
+    hook_options.append(_trim_sentence(clean_title, 105))
+    if clean_hook.lower() != clean_title.lower():
+        hook_options.append(_trim_sentence(clean_hook, 105))
+
+    # Deduplicate hook options while preserving priority
+    uniq_hooks = []
+    seen_h = set()
+    for h in hook_options:
+        k = re.sub(r"[^a-z0-9]", "", h.lower())
+        if k and k not in seen_h:
+            seen_h.add(k)
+            uniq_hooks.append(h)
+
+    lead = uniq_hooks[v % len(uniq_hooks)] if uniq_hooks else clean_title
+    if lead and lead[-1] not in ".!?":
+        lead += "."
+
+    # Pick a distinct value / payoff / curiosity line (never repeat the lead verbatim!)
+    payoff = _pick_distinct_sentence(sents, lead, prefer_re=PAYOFF_RE, from_end=True)
+    if not payoff:
+        payoff = _pick_distinct_sentence(sents, lead, prefer_re=HOOK_RE, from_end=False)
+    payoff_line = _trim_sentence(payoff, 132) if payoff else ""
+
+    # Tailored, authentic engagement CTA matched to niche + angle
+    if tn == "debate":
+        ctas = [
+            "Hot take or hard truth? Drop your side in the comments.",
+            "Agree or disagree? Tell me why below.",
+            "Where do you stand on this? Reading every comment.",
+            "Unpopular opinion or 100% facts? Let's debate below.",
+        ]
+        debate_leads = [
+            f"Unpopular opinion: {lead}",
+            f"Most people aren't ready for this take: {lead}",
+            question_sent if question_sent else f"Be honest: {lead}",
+            lead,
+        ]
+        lead = _trim_sentence(debate_leads[v % len(debate_leads)], 125)
+    elif tn == "story":
+        ctas = [
+            "Wait for the ending - send this to someone building right now.",
+            "Save this clip for when you need the reminder.",
+            "Proof that starting small adds up. What are you building?",
+            "Tag someone who needs to hear this story today.",
+        ]
+        if stat:
+            story_leads = [
+                f"{stat} - and it almost never happened.",
+                f"Look at how this started: {lead}",
+                lead,
+            ]
+            lead = _trim_sentence(story_leads[v % len(story_leads)], 120)
+    elif tn == "clean":
+        ctas = [
+            "Thoughts?",
+            "Save for later.",
+            "What do you think?",
+            "Follow for more clips like this.",
+        ]
+    else:  # viral (default)
+        if is_listicle:
+            ctas = [
+                "Save this so you actually remember it before your next project.",
+                "Which one of these makes the biggest difference for you?",
+                "Bookmark this and send it to a friend who needs it.",
+            ]
+        elif is_warning or question_sent:
+            ctas = [
+                "Would you have seen this coming? Drop your take below.",
+                "What would you do in this situation? Comment below.",
+                "Curious where everyone stands on this - tell me below.",
+            ]
+        elif top_niche in ("ai_tech", "creator"):
+            ctas = [
+                "Would you switch to this workflow? Drop your setup below.",
+                "Save this for your next upload and follow for more practical breakdowns.",
+                "Underrated move or overkill? Let me know in the comments.",
+            ]
+        elif top_niche in ("business", "finance", "career"):
+            ctas = [
+                "Save this - most people learn this lesson the hard way.",
+                "Agree with this strategy? Tell me what worked for you below.",
+                "Send this to a founder or friend who needs to hear it.",
+            ]
+        elif top_niche in ("fitness", "mindset"):
+            ctas = [
+                "Save this and try it this week. Follow for daily clips.",
+                "Which part hit hardest? Drop a comment below.",
+                "Send this to your accountability partner.",
+            ]
+        else:
+            ctas = [
+                "Wait for the takeaway at the end. Drop your thoughts below.",
+                "Save this clip and share it with someone who needs to see it.",
+                "What's your take on this? Comment below.",
+            ]
+
+    if plat == "linkedin":
+        cta = [
+            "Curious how others in your space are handling this - what's your take?",
+            "Key takeaway from the conversation. Where do you agree or push back?",
+            "Worth a quick watch. How does your team approach this?",
+        ][v % 3]
+    else:
+        cta = ctas[v % len(ctas)]
+
+    tags = generate_hashtags(clean_text, topic_prompt=topic_prompt, title=clean_title, platform=plat)
+    tags_str = " ".join(tags)
+
+    # X (Twitter) hard 280-char formatting
+    if plat == "x":
+        core = lead
+        if payoff_line and len(core) + len(payoff_line) + len(tags_str) + 4 <= 278:
+            body = f"{core}\n\n{payoff_line}\n\n{tags_str}".strip()
+        elif len(core) + len(cta) + len(tags_str) + 4 <= 278:
+            body = f"{core}\n\n{cta}\n\n{tags_str}".strip()
+        else:
+            budget = max(60, 275 - len(tags_str) - 2)
+            body = f"{_trim_sentence(core, budget)}\n\n{tags_str}".strip()
+        return body
+
+    if tn == "clean":
+        parts = [lead]
+        if payoff_line and len(payoff_line) <= 105:
+            parts.append(payoff_line)
+        parts.append(tags_str)
+        return "\n\n".join(p for p in parts if p).strip()
+
+    parts = [lead]
+    if payoff_line:
+        parts.append(payoff_line)
+    parts.append(cta)
+    parts.append(tags_str)
+    return "\n\n".join(p for p in parts if p).strip()
+
+
+def _make_hashtags(text, topic_prompt="", limit=8):
+    return generate_hashtags(text, topic_prompt=topic_prompt, limit=limit)
+
+
+def _make_social_caption(title, hook, text, topic_prompt="", platform="all", tone="viral", variant=0):
+    return generate_social_caption(
+        title, hook, text, topic_prompt=topic_prompt,
+        platform=platform, tone=tone, variant=variant,
+    )
 
 
 def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset=0.0, max_results=15):
@@ -760,6 +1351,7 @@ def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset
         score_100 = int(round(max(25, min(98, 42 + 54 * (1.0 / (1.0 + math.exp(-(raw - 2.6) * 0.65)))))))
         title = _make_title(c["text"], idx)
         hook = _make_hook(c["first_text"])
+        niches = [lbl for _nid, lbl, _sc, _tags in detect_clip_niches(c["text"], topic_prompt, title)[:2]]
         results.append({
             "id": f"clip_{idx}",
             "rank": idx,
@@ -770,7 +1362,14 @@ def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset
             "hook": hook,
             "reason": c["reason"],
             "text": c["text"],
-            "social_caption": _make_social_caption(title, hook, c["text"], topic_prompt),
+            "niches": niches,
+            "caption_platform": "all",
+            "caption_tone": "viral",
+            "caption_variant": idx - 1,
+            "social_caption": generate_social_caption(
+                title, hook, c["text"], topic_prompt=topic_prompt,
+                platform="all", tone="viral", variant=idx - 1,
+            ),
         })
     return results
 
@@ -1822,18 +2421,26 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
     )
     if not cands:
         end_fb = min(re_, rs + max_len)
+        fb_title = os.path.splitext(os.path.basename(video_path))[0][:60]
+        fb_text = " ".join(s["text"] for s in segs).strip()
+        fb_niches = [lbl for _, lbl, _, _ in detect_clip_niches(fb_text, topic_prompt, fb_title)[:2]]
         cands = [{
             "id": "clip_1",
             "rank": 1,
             "start": round(rs, 3),
             "end": round(end_fb, 3),
             "score": 60,
-            "title": os.path.splitext(os.path.basename(video_path))[0][:60],
+            "title": fb_title,
             "hook": "Full video segment",
             "reason": "Default segment (video shorter than target window).",
-            "text": " ".join(s["text"] for s in segs).strip(),
-            "social_caption": _make_social_caption(
-                os.path.splitext(os.path.basename(video_path))[0], "", "", topic_prompt
+            "text": fb_text,
+            "niches": fb_niches,
+            "caption_platform": "all",
+            "caption_tone": "viral",
+            "caption_variant": 0,
+            "social_caption": generate_social_caption(
+                fb_title, "", fb_text, topic_prompt=topic_prompt,
+                platform="all", tone="viral", variant=0,
             ),
         }]
 

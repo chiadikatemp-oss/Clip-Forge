@@ -238,7 +238,7 @@ def _build_demo_project():
     for rank, (title, hook, score, reason, seg_idx) in enumerate(meta, 1):
         seg = segments[seg_idx]
         c_words = [dict(w, deleted=False) for w in seg["words"]]
-        tags = "#shorts #localai #creator #podcast #clips"
+        niches = [lbl for _nid, lbl, _sc, _tags in eng.detect_clip_niches(seg["text"], "", title)[:2]]
         clips.append({
             "id": f"demo_{rank}",
             "rank": rank,
@@ -249,7 +249,13 @@ def _build_demo_project():
             "hook": hook,
             "reason": reason,
             "text": seg["text"],
-            "social_caption": f"{title}\n\n{hook}\n\n{tags}",
+            "niches": niches,
+            "caption_platform": "all",
+            "caption_tone": "viral",
+            "caption_variant": rank - 1,
+            "social_caption": eng.generate_social_caption(
+                title, hook, seg["text"], platform="all", tone="viral", variant=rank - 1,
+            ),
             "words": c_words,
             "settings": dict(eng.DEFAULT_CLIP_SETTINGS),
             "thumb_path": "",
@@ -638,7 +644,7 @@ def make_handler(state: StudioState, studio_dir: str):
 
                     def _run_yt():
                         try:
-                            state.job_progress(5, "Fetching video info...")
+                            state.job_progress(job, 5, "Fetching video info...")
                             fp, title = eng.download_youtube_url(
                                 url, state.yt_dir,
                                 logf=lambda m: state.job_log(job, m),
@@ -764,6 +770,7 @@ def make_handler(state: StudioState, studio_dir: str):
                             cand_jpg = os.path.join(tdir, f"{cid}.jpg")
                             if eng.extract_thumbnail(proj["video_path"], sa + 0.5, cand_jpg, width=420):
                                 tjpg = cand_jpg
+                        niches = [lbl for _nid, lbl, _sc, _tags in eng.detect_clip_niches(txt, proj.get("topic_prompt", ""), title)[:2]]
                         new_clip = {
                             "id": cid,
                             "rank": len(proj["clips"]) + 1,
@@ -774,13 +781,64 @@ def make_handler(state: StudioState, studio_dir: str):
                             "hook": hook,
                             "reason": "Manual clip created from transcript.",
                             "text": txt,
-                            "social_caption": eng._make_social_caption(title, hook, txt, proj.get("topic_prompt", "")),
+                            "niches": niches,
+                            "caption_platform": "all",
+                            "caption_tone": "viral",
+                            "caption_variant": len(proj["clips"]),
+                            "social_caption": eng.generate_social_caption(
+                                title, hook, txt, topic_prompt=proj.get("topic_prompt", ""),
+                                platform="all", tone="viral", variant=len(proj["clips"]),
+                            ),
                             "words": c_words,
                             "settings": dict(eng.DEFAULT_CLIP_SETTINGS),
                             "thumb_path": tjpg,
                         }
                         proj["clips"].append(new_clip)
                     return self._send_json({"clip_id": cid, "project": state.serialize_project()})
+
+                if path.startswith("/api/project/clips/") and path.endswith("/caption"):
+                    cid = path[len("/api/project/clips/"):-len("/caption")].strip("/")
+                    body = self._read_json()
+                    with state.lock:
+                        proj = state.project
+                        if not proj:
+                            return self._send_json({"error": "No active project"}, 400)
+                        clip = next((c for c in proj["clips"] if c["id"] == cid), None)
+                        if not clip:
+                            return self._send_json({"error": "Clip not found"}, 404)
+                        plat = str(body.get("platform") or clip.get("caption_platform") or "all").lower()
+                        tone = str(body.get("tone") or clip.get("caption_tone") or "viral").lower()
+                        if body.get("remix"):
+                            variant = int(clip.get("caption_variant", 0) or 0) + 1
+                        elif "variant" in body:
+                            variant = int(body.get("variant") or 0)
+                        else:
+                            variant = int(clip.get("caption_variant", 0) or 0)
+                        active_words = [
+                            w.get("word", "") for w in (clip.get("words") or [])
+                            if not w.get("deleted")
+                            and float(w.get("end", 0)) >= float(clip["start"])
+                            and float(w.get("start", 0)) <= float(clip["end"])
+                        ]
+                        live_text = " ".join(active_words).strip() or clip.get("text", "")
+                        topic = proj.get("topic_prompt", "")
+                        caption = eng.generate_social_caption(
+                            clip.get("title", ""), clip.get("hook", ""), live_text,
+                            topic_prompt=topic, platform=plat, tone=tone, variant=variant,
+                        )
+                        niches = [lbl for _nid, lbl, _sc, _tags in eng.detect_clip_niches(live_text, topic, clip.get("title", ""))[:2]]
+                        clip["caption_platform"] = plat
+                        clip["caption_tone"] = tone
+                        clip["caption_variant"] = variant
+                        clip["niches"] = niches
+                        clip["social_caption"] = caption
+                    return self._send_json({
+                        "social_caption": caption,
+                        "platform": plat,
+                        "tone": tone,
+                        "variant": variant,
+                        "niches": niches,
+                    })
 
                 if path in ("/api/export", "/api/export-all"):
                     body = self._read_json()

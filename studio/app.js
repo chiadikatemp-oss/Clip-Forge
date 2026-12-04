@@ -506,6 +506,7 @@
     $("ed-title").value = clip.title || "";
     $("ed-reason").textContent = clip.reason || "";
     $("ed-social").value = clip.social_caption || "";
+    syncSocialControls(clip);
     updateClipRangePill();
     syncInspectorFromClip();
     renderWordStrip();
@@ -516,6 +517,61 @@
       seekTo(clip.start);
     } else {
       updatePlaybackUI();
+    }
+  }
+
+  function syncSocialControls(clip) {
+    if (!clip) return;
+    const plat = clip.caption_platform || "all";
+    const tone = clip.caption_tone || "viral";
+    document.querySelectorAll("#social-plat-pills .mini-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.plat === plat);
+    });
+    $("sel-social-tone").value = tone;
+    const niches = clip.niches || [];
+    const nBox = $("social-niches");
+    if (niches.length) {
+      nBox.innerHTML = niches.map((n) => `<span class="niche-chip">${escHtml(n)}</span>`).join("");
+      nBox.classList.remove("hidden");
+    } else {
+      nBox.innerHTML = "";
+      nBox.classList.add("hidden");
+    }
+    updateSocialStats();
+  }
+
+  function updateSocialStats() {
+    const clip = activeClip();
+    const txt = $("ed-social").value || "";
+    const tags = txt.match(/#[a-zA-Z0-9_]+/g) || [];
+    const plat = (clip && clip.caption_platform) || "all";
+    const charsEl = $("lbl-social-chars");
+    const overX = plat === "x" && txt.length > 280;
+    charsEl.textContent = plat === "x" ? `${txt.length} / 280 chars` : `${txt.length} chars`;
+    charsEl.className = overX ? "tiny-txt over-limit" : "muted tiny-txt";
+    $("lbl-social-tags").textContent = `${tags.length} hashtag${tags.length === 1 ? "" : "s"}`;
+  }
+
+  async function regenerateSocialCaption(opts = {}) {
+    const clip = activeClip();
+    if (!clip) return;
+    const plat = opts.platform || clip.caption_platform || "all";
+    const tone = opts.tone || clip.caption_tone || "viral";
+    try {
+      const res = await api(`/api/project/clips/${encodeURIComponent(clip.id)}/caption`, {
+        method: "POST",
+        body: JSON.stringify({ platform: plat, tone, remix: Boolean(opts.remix) }),
+      });
+      clip.caption_platform = res.platform;
+      clip.caption_tone = res.tone;
+      clip.caption_variant = res.variant;
+      clip.niches = res.niches || [];
+      clip.social_caption = res.social_caption;
+      $("ed-social").value = clip.social_caption;
+      syncSocialControls(clip);
+      if (opts.remix) toast("Generated fresh caption remix!", "ok");
+    } catch (err) {
+      toast(err.message, "err");
     }
   }
 
@@ -1410,7 +1466,28 @@
       const clip = activeClip();
       if (!clip) return;
       clip.social_caption = $("ed-social").value;
+      updateSocialStats();
       scheduleClipPatch(clip.id, { social_caption: clip.social_caption });
+    });
+    document.querySelectorAll("#social-plat-pills .mini-pill").forEach((b) => {
+      b.addEventListener("click", () => regenerateSocialCaption({ platform: b.dataset.plat }));
+    });
+    $("sel-social-tone").addEventListener("change", () => {
+      regenerateSocialCaption({ tone: $("sel-social-tone").value });
+    });
+    $("btn-remix-caption").addEventListener("click", () => {
+      regenerateSocialCaption({ remix: true });
+    });
+    $("btn-copy-tags").addEventListener("click", async () => {
+      const tags = ($("ed-social").value || "").match(/#[a-zA-Z0-9_]+/g) || [];
+      if (!tags.length) { toast("No hashtags in caption yet."); return; }
+      const joined = tags.join(" ");
+      try {
+        await navigator.clipboard.writeText(joined);
+        toast(`Copied ${tags.length} hashtags!`, "ok");
+      } catch (_) {
+        toast(joined);
+      }
     });
     $("btn-copy-caption").addEventListener("click", async () => {
       try {

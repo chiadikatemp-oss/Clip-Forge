@@ -73,6 +73,14 @@ jobs:
                                                headers={"Content-Type": "application/json"})
                   demo = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
                   assert len(demo["project"]["clips"]) == 4, "Expected 4 demo clips"
+                  assert demo["project"]["clips"][0].get("niches"), "Expected detected niches on demo clip"
+                  creq = urllib.request.Request(
+                      base + "/api/project/clips/demo_1/caption", method="POST",
+                      data=json.dumps({"platform": "x", "tone": "debate", "remix": True}).encode("utf-8"),
+                      headers={"Content-Type": "application/json"},
+                  )
+                  cres = json.loads(urllib.request.urlopen(creq, timeout=5).read().decode("utf-8"))
+                  assert cres["platform"] == "x" and len(cres["social_caption"]) <= 280 and "#" in cres["social_caption"]
               finally:
                   srv.terminate()
                   try:

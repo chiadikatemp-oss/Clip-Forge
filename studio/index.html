@@ -703,9 +703,35 @@
             <div class="group">
               <div class="slider-head">
                 <span class="group-label">Suggested post caption</span>
-                <button id="btn-copy-caption" type="button" class="link-btn">Copy</button>
+                <div class="cap-head-actions">
+                  <button id="btn-copy-tags" type="button" class="link-btn">Copy tags</button>
+                  <span class="muted tiny-txt">·</span>
+                  <button id="btn-copy-caption" type="button" class="link-btn">Copy all</button>
+                </div>
               </div>
-              <textarea id="ed-social" class="textarea" rows="4" placeholder="Post caption &amp; #hashtags..."></textarea>
+              <div id="social-niches" class="niche-chips hidden"></div>
+              <div class="social-plat-row" id="social-plat-pills">
+                <button type="button" class="mini-pill active" data-plat="all">All</button>
+                <button type="button" class="mini-pill" data-plat="tiktok">TikTok</button>
+                <button type="button" class="mini-pill" data-plat="reels">Reels</button>
+                <button type="button" class="mini-pill" data-plat="shorts">Shorts</button>
+                <button type="button" class="mini-pill" data-plat="x">X</button>
+                <button type="button" class="mini-pill" data-plat="linkedin">LinkedIn</button>
+              </div>
+              <div class="social-tone-row">
+                <select id="sel-social-tone" class="select select-xs" title="Caption angle">
+                  <option value="viral" selected>Viral hook</option>
+                  <option value="debate">Debate / hot take</option>
+                  <option value="story">Story arc</option>
+                  <option value="clean">Clean &amp; minimal</option>
+                </select>
+                <button id="btn-remix-caption" type="button" class="btn btn-secondary btn-xs" title="Generate another tailored caption from this clip's transcript">↻ Remix</button>
+              </div>
+              <textarea id="ed-social" class="textarea social-ta" rows="6" placeholder="Post caption &amp; #hashtags..."></textarea>
+              <div class="social-meta-row">
+                <span id="lbl-social-chars" class="muted tiny-txt">0 chars</span>
+                <span id="lbl-social-tags" class="muted tiny-txt">0 hashtags</span>
+              </div>
             </div>
 
             <div class="export-btns">
