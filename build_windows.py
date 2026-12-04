@@ -13,9 +13,22 @@ os.chdir(HERE)
 PY = sys.executable
 
 subprocess.check_call([PY, "-m", "pip", "install", "-r", "requirements.txt", "pyinstaller"])
-subprocess.check_call([PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-                       "--console", "--name", "ClipForge",
-                       "--collect-binaries", "ctranslate2",
-                       "--collect-binaries", "imageio_ffmpeg",
-                       "clipforge.py"])
+subprocess.check_call([
+    PY, "-m", "PyInstaller",
+    "--noconfirm", "--clean", "--onefile", "--console",
+    "--name", "ClipForge",
+    "--collect-binaries", "ctranslate2",
+    "--collect-binaries", "onnxruntime",
+    "--collect-binaries", "imageio_ffmpeg",
+    "--collect-data", "imageio_ffmpeg",
+    "--collect-data", "faster_whisper",
+    "--collect-data", "cv2",
+    "--collect-binaries", "av",
+    "--collect-submodules", "av",
+    "--hidden-import", "tkinter",
+    "--hidden-import", "tkinter.filedialog",
+    "--hidden-import", "tkinter.messagebox",
+    "--hidden-import", "tkinter.ttk",
+    "clipforge.py",
+])
 print("\nBuilt: " + os.path.abspath(os.path.join("dist", "ClipForge.exe")))
