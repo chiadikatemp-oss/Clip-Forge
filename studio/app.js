@@ -1560,7 +1560,8 @@
         $("exp-progress").classList.add("hidden");
         renderExportResults(j.result);
         try { $("exp-results").scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
-        toast(`Exported ${j.result.exported.length} clip(s)!`, "ok");
+        const tNote = j.result.elapsed ? ` in ${j.result.elapsed}s` : "";
+        toast(`Exported ${j.result.exported.length} clip(s)${tNote}!`, "ok");
       } else {
         state.activeExportJobId = null;
         resetExportButtons();

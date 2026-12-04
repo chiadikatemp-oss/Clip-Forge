@@ -240,7 +240,17 @@ jobs:
                   assert curated[0]["story_role"] == "Opening Hook" and curated[2]["story_role"] == "Climax & Payoff"
                   assert curated[1].get("story_threads") and curated[1].get("story_link")
                   top_c = max(curated, key=lambda c: c["score"])
-                  # Simulate remuxed Twitch/YouTube link video with very long filename & non-zero TS start_time
+                  # Verify Clipping AI auto question-inclusion rule (answer prepends preceding question)
+                  q_units = eng._split_into_editorial_units([
+                      {"start": 10.0, "end": 14.0, "text": "What is your definition of digital sovereignty?", "words": []},
+                      {"start": 14.3, "end": 30.0, "text": "Yeah, it's interesting because for me we grew up with open source and owned our data.", "words": []},
+                  ])
+                  q_pick = [{"start": 14.3, "end": 30.0, "_ui": 1, "_uj": 1, "first_text": q_units[1]["text"], "text": q_units[1]["text"]}]
+                  eng._expand_with_question_lead(q_pick, q_units, 65.0)
+                  assert q_pick[0].get("_included_q") and q_pick[0]["start"] <= 10.1 and "digital sovereignty?" in q_pick[0]["text"]
+                  # Verify hardware/SW encoder probe + timed offset-TS link export with live progress callback
+                  enc_name, enc_lbl = eng._detect_hw_h264_encoder(ff)
+                  prog_hits = []
                   long_ts = os.path.join(td, "Super_Long_Twitch_VOD_Title_With_Lots_Of_Words_To_Stress_Windows_Max_Path_2184920311.ts")
                   subprocess.check_call([
                       ff, "-y", "-i", sample, "-c", "copy", "-output_ts_offset", "3600", long_ts,
@@ -248,12 +258,15 @@ jobs:
                   remuxed = eng._remux_to_mp4(long_ts, ff)
                   assert remuxed.endswith(".mp4") and os.path.isfile(remuxed)
                   out_link = os.path.join(td, "ClipForge_Clips_Very_Long_Link_Export_Folder_Name")
+                  t_exp0 = time.monotonic()
                   eb = eng.export_clip_bundle(
                       remuxed,
                       {"id": "clip_1", "rank": 1, "start": 0.5, "end": 4.5,
                        "title": "Why 90% Of Founders Fail Before Year One!", "text": "Test clip.", "words": []},
                       out_link, settings={"quality": "720p", "reframe": "fit+blur", "caption_style": "off"},
+                      progress_cb=lambda p: prog_hits.append(p),
                   )
+                  t_exp = time.monotonic() - t_exp0
                   assert os.path.isfile(eb["files"]["mp4"]) and os.path.getsize(eb["files"]["mp4"]) > 1000
                   assert len(os.path.abspath(eb["files"]["mp4"])) < 250
 
@@ -264,7 +277,7 @@ jobs:
                       f"Studio UI+API OK | {yt_caps_note} | {lang_line} | {seg_line} | "
                       f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f}<fg_lap={fg_lap:.1f}) | "
                       f"MP4+SRT+FCPXML+TXT OK | split-screen+hook-teaser+punch-zoom+box OK | screen-cam+glow OK | "
-                      f"Storyline({len(curated)} parts, peak={top_c['score']}, threads={','.join(curated[1]['story_threads'][:2])}) + LinkExport(offset-TS+MAX_PATH) OK"
+                      f"Storyline({len(curated)} parts, peak={top_c['score']}, Q&A-lead OK) + FastExport({enc_name},{t_exp:.2f}s,prog={len(prog_hits)}) OK"
                   )
                   emit("notice", summary)
                   step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
