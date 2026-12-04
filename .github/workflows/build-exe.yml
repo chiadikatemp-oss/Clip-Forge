@@ -206,6 +206,7 @@ jobs:
                       raise RuntimeError(f"screen-cam failed ({r3.returncode}): {r3.stdout[-1200:]}")
 
                   # 6. Verify 3-act viral clip curator + long link-video filename & non-zero start_time remux export
+                  sys.path.insert(0, os.getcwd())
                   import numpy as np, clipforge_engine as eng
                   sr_t = 16000
                   aud = np.full(sr_t * 95, 0.04, dtype=np.float32)
