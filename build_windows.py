@@ -79,16 +79,8 @@ cmd = [
     "--name", "ClipForge",
     "--add-data", STUDIO_ARG,
     "--hidden-import", "clipforge_engine",
-    "--hidden-import", "clipforge_animator",
     "--hidden-import", "clipforge_server",
-    # Neural voiceover TTS (optional free online voices; falls back to Windows SAPI offline)
-    "--hidden-import", "edge_tts",
-    "--collect-submodules", "edge_tts",
-    "--collect-data", "edge_tts",
-    "--hidden-import", "aiohttp",
-    "--collect-submodules", "aiohttp",
-    "--collect-binaries", "aiohttp",
-    # Full yt-dlp + EJS + crypto/networking stack for reliable YouTube imports
+    # Full yt-dlp + EJS + crypto/networking stack for reliable YouTube & Twitch imports
     "--hidden-import", "yt_dlp",
     "--collect-submodules", "yt_dlp",
     "--collect-data", "yt_dlp",

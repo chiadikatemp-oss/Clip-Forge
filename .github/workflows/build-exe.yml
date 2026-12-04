@@ -15,7 +15,7 @@ jobs:
       - name: Smoke test ClipForge.exe
         shell: python
         run: |
-          import hashlib, json, os, shutil, socket, subprocess, sys, tempfile, time, traceback, urllib.error, urllib.request
+          import hashlib, json, os, socket, subprocess, sys, tempfile, time, traceback, urllib.error, urllib.request
           import cv2
           import imageio_ffmpeg
 
@@ -67,8 +67,6 @@ jobs:
                   assert caps.get("yt_dlp") is True, f"yt_dlp missing in frozen exe: {caps}"
                   assert caps.get("yt_dlp_ejs") is True, f"yt_dlp_ejs missing in frozen exe: {caps}"
                   assert caps.get("twitch") is True, f"twitch cap missing in frozen exe: {caps}"
-                  assert caps.get("edge_tts") is True, f"edge_tts missing in frozen exe: {caps}"
-                  assert caps.get("animator_render") is True, f"animator_render missing in frozen exe: {caps}"
                   assert "quickjs" in (caps.get("js_runtimes") or []), f"bundled quickjs missing in frozen exe: {caps}"
                   yt_caps_note = f"YT+Twitch(yt-dlp+EJS+{'/'.join(caps.get('js_runtimes', []))})"
                   for bad_ep, bad_url in [
@@ -108,84 +106,7 @@ jobs:
                   cres = json.loads(urllib.request.urlopen(creq, timeout=5).read().decode("utf-8"))
                   assert cres["platform"] == "x" and len(cres["social_caption"]) <= 280 and "#" in cres["social_caption"]
 
-                  # AI Animation Studio API: confirm ALL models are zero-API-key + 2-scene parallel-voice render
-                  ameta = json.loads(urllib.request.urlopen(base + "/api/animator/meta", timeout=5).read().decode("utf-8"))
-                  assert len(ameta["styles"]) == 10 and len(ameta["voices"]) >= 16 and len(ameta["presets"]) == 6
-                  assert len(ameta["models"]) == 8 and all(m.get("requires_key") is None for m in ameta["models"]), ameta["models"]
-                  anim_td = tempfile.mkdtemp(prefix="cf_anim_smoke_")
-                  try:
-                      t_anim0 = time.monotonic()
-                      areq = urllib.request.Request(
-                          base + "/api/animator/generate", method="POST",
-                          data=json.dumps({
-                              "style": "3d", "model": "forge-cinema", "aspect": "9:16",
-                              "resolution": "720p", "fps": 24, "soundtrack": "cozy",
-                              "voice": "en-US-AriaNeural", "caption_style": "bold",
-                              "lip_sync": True, "auto_fit_voice": True, "outdir": anim_td,
-                              "scenes": [
-                                  {"prompt": "A cute 3D animated hedgehog watering a blooming pink flower in a sunny garden.",
-                                   "narration": "Every big bloom starts with one tiny spark.",
-                                   "style": "3d", "camera": "push-in", "transition": "cut", "duration": 2.5},
-                                  {"prompt": "A tiny round robot smiling in a twilight neon cyberpunk city.",
-                                   "narration": "Made free with no API key.",
-                                   "style": "cyberpunk", "camera": "orbit", "transition": "crossfade", "duration": 2.5},
-                              ],
-                          }).encode("utf-8"),
-                          headers={"Content-Type": "application/json"},
-                      )
-                      ajob = json.loads(urllib.request.urlopen(areq, timeout=10).read().decode("utf-8"))["job"]
-                      anim_res = None
-                      last_aj = {}
-                      for _ in range(300):
-                          last_aj = json.loads(urllib.request.urlopen(base + f"/api/jobs/{ajob['id']}", timeout=5).read().decode("utf-8"))
-                          if last_aj["status"] == "done":
-                              anim_res = last_aj["result"]["animation"]
-                              break
-                          if last_aj["status"] in ("error", "cancelled"):
-                              raise RuntimeError(f"Animator render failed: {last_aj.get('error')} | logs: {last_aj.get('logs', [])[-5:]}")
-                          time.sleep(0.5)
-                      anim_elapsed = time.monotonic() - t_anim0
-                      assert anim_res and anim_res["files"].get("mp4") and anim_res["files"].get("srt"), (
-                          f"Missing anim outputs (status={last_aj.get('status')}, pct={last_aj.get('progress')}, "
-                          f"stage={last_aj.get('stage')}, logs={last_aj.get('logs', [])[-4:]})"
-                      )
-                      mp4_p = anim_res["files"]["mp4"]["path"]
-                      assert os.path.isfile(mp4_p) and os.path.getsize(mp4_p) > 25000
-                      # Verify legacy cloud model ID with NO API key gracefully renders keyless (never errors!)
-                      kreq = urllib.request.Request(
-                          base + "/api/animator/generate", method="POST",
-                          data=json.dumps({
-                              "style": "claymation", "model": "fal-kling", "aspect": "1:1",
-                              "resolution": "720p", "fps": 24, "duration": 3,
-                              "voice": "none", "soundtrack": "none", "outdir": anim_td,
-                              "prompt": "A cute fluffy creature waving in a sunny meadow",
-                          }).encode("utf-8"),
-                          headers={"Content-Type": "application/json"},
-                      )
-                      kjob = json.loads(urllib.request.urlopen(kreq, timeout=10).read().decode("utf-8"))["job"]
-                      k_res = None
-                      for _ in range(180):
-                          kj = json.loads(urllib.request.urlopen(base + f"/api/jobs/{kjob['id']}", timeout=5).read().decode("utf-8"))
-                          if kj["status"] == "done":
-                              k_res = kj["result"]["animation"]
-                              break
-                          if kj["status"] in ("error", "cancelled"):
-                              raise RuntimeError(f"Keyless fallback failed: {kj.get('error')}")
-                          time.sleep(0.5)
-                      assert k_res and os.path.isfile(k_res["files"]["mp4"]["path"])
-                      # Verify send-to-clipper handoff
-                      sreq = urllib.request.Request(
-                          base + f"/api/animator/{anim_res['id']}/send-to-clipper", method="POST",
-                          data=b"{}", headers={"Content-Type": "application/json"},
-                      )
-                      sres = json.loads(urllib.request.urlopen(sreq, timeout=5).read().decode("utf-8"))
-                      assert sres.get("video", {}).get("path") == os.path.abspath(mp4_p)
-                      anim_note = (
-                          f"Animator(8 keyless models, {anim_res['width']}x{anim_res['height']}@{anim_res['fps']}fps "
-                          f"in {anim_elapsed:.1f}s, voice={anim_res['voice_engine']}, "
-                          f"no-key-fallback={k_res['engine_used']}, stopmo-cache OK)"
-                      )
-                  finally:
+              finally:
                       shutil.rmtree(anim_td, ignore_errors=True)
               finally:
                   srv.terminate()
@@ -291,7 +212,7 @@ jobs:
                   lang_line = next((l.strip() for l in r.stdout.splitlines() if "Language:" in l), "")
                   summary = (
                       f"ClipForge Studio v2 verified: {size_mb:.1f} MB | SHA-256: {digest} | "
-                      f"Studio UI+API OK | {yt_caps_note} | {anim_note} | {lang_line} | {seg_line} | "
+                      f"Studio UI+API OK | {yt_caps_note} | {lang_line} | {seg_line} | "
                       f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f}<fg_lap={fg_lap:.1f}) | "
                       f"MP4+SRT+FCPXML+TXT OK | split-screen+hook-teaser+punch-zoom+box OK | screen-cam+glow OK"
                   )

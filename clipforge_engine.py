@@ -224,7 +224,7 @@ def save_brand_kit(updates):
 
 def cleanup_stale_temp_dirs(max_age_hours=24):
     """Best-effort sweep of orphaned ClipForge temp directories from previous crashed runs."""
-    prefixes = ("clipforge_studio_", "clipforge_cli_", "clipforge_exp_", "clipforge_proj_", "clipforge_anim_")
+    prefixes = ("clipforge_studio_", "clipforge_cli_", "clipforge_exp_", "clipforge_proj_")
     tmp_root = tempfile.gettempdir()
     cutoff = time.time() - max(1.0, float(max_age_hours)) * 3600.0
     removed = 0
