@@ -9,6 +9,7 @@ and 60fps boost, plus optional BYOK cloud AI video/keyframe backends.
 """
 import asyncio
 import base64
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -22,6 +23,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 
@@ -129,79 +131,107 @@ ANIMATION_STYLE_IDS = {s["id"] for s in ANIMATION_STYLES}
 ANIMATION_MODELS = [
     {
         "id": "forge-ultra",
-        "name": "ClipForge Ultra (Local)",
+        "name": "ClipForge Ultra (Local Instant)",
         "provider": "local",
-        "badge": "FREE | OFFLINE",
-        "desc": "Instant procedural & image-to-animation engine built into ClipForge. Zero API key, unlimited renders.",
+        "profile": "ultra",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "Fastest built-in procedural & image-to-animation engine. 100% offline, zero API key, unlimited renders.",
         "requires_key": None,
         "max_sec": 60,
     },
     {
-        "id": "openai-cinema",
-        "name": "OpenAI Keyframe + Cinema",
-        "provider": "openai",
-        "badge": "BYOK",
-        "desc": "Generates studio AI keyframes with your OpenAI API key, then animates camera, particles, lip-sync & voiceover locally.",
-        "requires_key": "openai",
-        "max_sec": 30,
+        "id": "ai-keyframe-free",
+        "name": "AI Cinema Keyframe (Free Public)",
+        "provider": "pollinations",
+        "profile": "cinema",
+        "badge": "FREE | NO KEY",
+        "desc": "Generates real AI artwork frames via free keyless public endpoint, then animates camera, parallax, particles & voiceover locally. Auto-falls back offline.",
+        "requires_key": None,
+        "max_sec": 60,
     },
     {
-        "id": "fal-kling",
-        "name": "Kling 3.0 (via fal.ai)",
-        "provider": "fal",
-        "badge": "BYOK",
-        "fal_endpoint": "fal-ai/kling-video/v2.1/standard/text-to-video",
-        "fal_i2v_endpoint": "fal-ai/kling-video/v2.1/standard/image-to-video",
-        "desc": "Expressive character motion across 2D, 3D, and anime using your own fal.ai API key.",
-        "requires_key": "fal",
-        "max_sec": 15,
+        "id": "forge-cinema",
+        "name": "Cinema Director 2.5D (Local Parallax)",
+        "provider": "local",
+        "profile": "cinema",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "Multi-plane 2.5D depth parallax, warm volumetric bloom, anamorphic light flare & foreground bokeh. Zero API key.",
+        "requires_key": None,
+        "max_sec": 60,
     },
     {
-        "id": "fal-seedance",
-        "name": "Seedance 2.5 (via fal.ai)",
-        "provider": "fal",
-        "badge": "BYOK",
-        "fal_endpoint": "fal-ai/bytedance/seedance/v1/pro/text-to-video",
-        "fal_i2v_endpoint": "fal-ai/bytedance/seedance/v1/pro/image-to-video",
-        "desc": "True-to-life physics and cinematic 3D lighting using your own fal.ai API key.",
-        "requires_key": "fal",
-        "max_sec": 15,
+        "id": "forge-sakuga",
+        "name": "Anime Sakuga Pro (Local Cel)",
+        "provider": "local",
+        "profile": "sakuga",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "High-contrast anime cel shading, bold ink contours, dynamic speed lines & dramatic sky glow. Zero API key.",
+        "requires_key": None,
+        "max_sec": 60,
     },
     {
-        "id": "fal-veo",
-        "name": "Veo 3.1 (via fal.ai)",
-        "provider": "fal",
-        "badge": "BYOK",
-        "fal_endpoint": "fal-ai/veo3",
-        "fal_i2v_endpoint": "fal-ai/veo3/image-to-video",
-        "desc": "Polished stylized animated scenes with native audio via your own fal.ai API key.",
-        "requires_key": "fal",
-        "max_sec": 12,
+        "id": "forge-cartoon",
+        "name": "Cartoon Bounce (Local Expressive)",
+        "provider": "local",
+        "profile": "cartoon",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "Playful exaggerated squash-and-stretch timing, bold comic outlines & vibrant saturated colors. Zero API key.",
+        "requires_key": None,
+        "max_sec": 60,
     },
     {
-        "id": "fal-wan",
-        "name": "Wan 2.7 (via fal.ai)",
-        "provider": "fal",
-        "badge": "BYOK",
-        "fal_endpoint": "fal-ai/wan-25-preview/text-to-video",
-        "fal_i2v_endpoint": "fal-ai/wan-25-preview/image-to-video",
-        "desc": "Directed camera moves and stylized motion via your own fal.ai API key.",
-        "requires_key": "fal",
-        "max_sec": 12,
+        "id": "forge-stopmo",
+        "name": "Stop-Mo Craft (Local Claymation)",
+        "provider": "local",
+        "profile": "stopmo",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "Authentic stepped stop-motion cadence with cached handcrafted clay grain & warm studio rim light. Zero API key.",
+        "requires_key": None,
+        "max_sec": 60,
     },
     {
-        "id": "fal-minimax",
-        "name": "Minimax Hailuo (via fal.ai)",
-        "provider": "fal",
-        "badge": "BYOK",
-        "fal_endpoint": "fal-ai/minimax/hailuo-02/standard/text-to-video",
-        "fal_i2v_endpoint": "fal-ai/minimax/hailuo-02/standard/image-to-video",
-        "desc": "Fast, lively animated clips and social loops via your own fal.ai API key.",
-        "requires_key": "fal",
-        "max_sec": 10,
+        "id": "forge-kinetic",
+        "name": "Kinetic Studio (Local Brand / Ad)",
+        "provider": "local",
+        "profile": "kinetic",
+        "badge": "FREE | NO KEY | OFFLINE",
+        "desc": "Sleek editorial motion graphics, audio-reactive equalizer rings & bold animated headlines. Zero API key.",
+        "requires_key": None,
+        "max_sec": 60,
+    },
+    {
+        "id": "local-sd",
+        "name": "Local Stable Diffusion WebUI",
+        "provider": "local-sd",
+        "profile": "cinema",
+        "badge": "FREE | LOCAL GPU",
+        "desc": "Uses your own local Automatic1111/Forge WebUI (127.0.0.1:7860) if running - zero API key. Auto-falls back to Cinema Director if off.",
+        "requires_key": None,
+        "max_sec": 60,
     },
 ]
 ANIMATION_MODEL_MAP = {m["id"]: m for m in ANIMATION_MODELS}
+
+# Backward-compatible optional cloud IDs: used only if the user explicitly saved a key,
+# otherwise automatically routed to free keyless engines with zero blocking errors.
+_OPTIONAL_CLOUD_MODELS = {
+    "openai-cinema": {"id": "openai-cinema", "name": "OpenAI Keyframe + Cinema", "provider": "openai", "requires_key": "openai"},
+    "fal-kling": {"id": "fal-kling", "name": "Kling 3.0", "provider": "fal", "requires_key": "fal",
+                  "fal_endpoint": "fal-ai/kling-video/v2.1/standard/text-to-video",
+                  "fal_i2v_endpoint": "fal-ai/kling-video/v2.1/standard/image-to-video"},
+    "fal-seedance": {"id": "fal-seedance", "name": "Seedance 2.5", "provider": "fal", "requires_key": "fal",
+                     "fal_endpoint": "fal-ai/bytedance/seedance/v1/pro/text-to-video",
+                     "fal_i2v_endpoint": "fal-ai/bytedance/seedance/v1/pro/image-to-video"},
+    "fal-veo": {"id": "fal-veo", "name": "Veo 3.1", "provider": "fal", "requires_key": "fal",
+                "fal_endpoint": "fal-ai/veo3",
+                "fal_i2v_endpoint": "fal-ai/veo3/image-to-video"},
+    "fal-wan": {"id": "fal-wan", "name": "Wan 2.7", "provider": "fal", "requires_key": "fal",
+                "fal_endpoint": "fal-ai/wan-25-preview/text-to-video",
+                "fal_i2v_endpoint": "fal-ai/wan-25-preview/image-to-video"},
+    "fal-minimax": {"id": "fal-minimax", "name": "Minimax Hailuo", "provider": "fal", "requires_key": "fal",
+                    "fal_endpoint": "fal-ai/minimax/hailuo-02/standard/text-to-video",
+                    "fal_i2v_endpoint": "fal-ai/minimax/hailuo-02/standard/image-to-video"},
+}
 
 ANIM_ASPECTS = {
     "9:16": {"label": "9:16 Vertical", "ratio": (9, 16)},
@@ -650,8 +680,51 @@ def _synth_windows_sapi(text, gender="female", rate=1.0, out_wav=None, cancel_ev
     return out_wav, dur, words, "windows-sapi"
 
 
+_EDGE_TTS_LOCK = threading.Lock()
 _EDGE_TTS_SKIP_UNTIL = 0.0
+_CACHE_LOCK = threading.Lock()
 _VIG_CACHE = {}
+_GRAIN_CACHE = {}
+_POLLINATIONS_LOCK = threading.Lock()
+_POLLINATIONS_SKIP_UNTIL = 0.0
+
+
+def _get_vignette_mask(rw, rh):
+    import numpy as np
+    key = (rw, rh)
+    with _CACHE_LOCK:
+        vig = _VIG_CACHE.get(key)
+        if vig is not None:
+            return vig
+    yy, xx = np.ogrid[:rh, :rw]
+    dist = ((xx - rw * 0.5) / (rw * 0.62)) ** 2 + ((yy - rh * 0.5) / (rh * 0.62)) ** 2
+    vig = np.clip(1.0 - 0.28 * dist, 0.68, 1.0).astype(np.float32)[..., None]
+    with _CACHE_LOCK:
+        if len(_VIG_CACHE) >= 8:
+            _VIG_CACHE.pop(next(iter(_VIG_CACHE)), None)
+        _VIG_CACHE[key] = vig
+    return vig
+
+
+def _get_clay_grain(rw, rh, slot):
+    """Cached tactile clay grain overlay (4 small variants cycled per stop-mo step)."""
+    import numpy as np
+    key = (rw, rh, int(slot) & 3)
+    with _CACHE_LOCK:
+        g = _GRAIN_CACHE.get(key)
+        if g is not None:
+            return g
+    rng = np.random.default_rng(701 + (int(slot) & 3) * 31)
+    # Build 128x128 tile and repeat - negligible RAM/CPU vs full-frame normal RNG
+    tile = rng.normal(0.0, 4.2, (128, 128, 1)).astype(np.int16)
+    ty = (rh + 127) // 128
+    tx = (rw + 127) // 128
+    g = np.tile(tile, (ty, tx, 3))[:rh, :rw, :]
+    with _CACHE_LOCK:
+        if len(_GRAIN_CACHE) >= 12:
+            _GRAIN_CACHE.pop(next(iter(_GRAIN_CACHE)), None)
+        _GRAIN_CACHE[key] = g
+    return g
 
 
 def _fast_glow_add(img, cx, cy, radius, color, weight):
@@ -680,14 +753,17 @@ def synthesize_voiceover(text, voice_id, out_wav, rate=1.0, pitch_hz=0, logf=pri
     gender = vinfo.get("gender", "female")
 
     # 1. Try neural edge-tts first (free, expressive, real word boundaries)
-    if time.monotonic() >= _EDGE_TTS_SKIP_UNTIL:
+    with _EDGE_TTS_LOCK:
+        try_edge = time.monotonic() >= _EDGE_TTS_SKIP_UNTIL
+    if try_edge:
         try:
             return _synth_edge_tts(clean, edge_voice, rate=rate, pitch_hz=pitch_hz,
                                    out_wav=out_wav, cancel_event=cancel_event)
         except InterruptedError:
             raise
         except Exception as e:
-            _EDGE_TTS_SKIP_UNTIL = time.monotonic() + 60.0
+            with _EDGE_TTS_LOCK:
+                _EDGE_TTS_SKIP_UNTIL = time.monotonic() + 60.0
             logf(f"Neural voice unavailable ({str(e)[:110]}) - switching to offline voice fallback...")
 
     # 2. Automatic offline Windows SAPI5 fallback
@@ -1055,38 +1131,89 @@ def _apply_camera_crop(canvas, out_w, out_h, progress, camera, intensity=0.55):
     return cv2.warpAffine(canvas, M, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
-def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_particles, logo_img=None):
+def _build_scene_cache(rw, rh, sem):
+    """Precompute static sky gradient and skyline geometry once per scene (avoids per-frame alloc/RNG)."""
+    import numpy as np
+    y_grad = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None, None]
+    top = np.array(sem["sky_top"], dtype=np.float32)[None, None, :]
+    bot = np.array(sem["sky_bot"], dtype=np.float32)[None, None, :]
+    sky_col = (top * (1.0 - y_grad) + bot * y_grad).astype(np.uint8)
+    sky_base = np.ascontiguousarray(np.broadcast_to(sky_col, (rh, rw, 3)))
+
+    horiz_y = int(rh * 0.66)
+    cyber_bldgs = []
+    city_bldgs = []
+    city_wins = []
+    if sem["setting"] == "cyber":
+        b_rng = np.random.default_rng(sem["seed"] + 3)
+        x_cur = -10
+        while x_cur < rw + 10:
+            bw = int(b_rng.integers(max(18, rw // 18), max(36, rw // 9)))
+            bh = int(b_rng.integers(int(rh * 0.08), int(rh * 0.30)))
+            cyber_bldgs.append((x_cur, horiz_y - bh, x_cur + bw - 3, horiz_y))
+            x_cur += bw
+    elif sem["setting"] == "city":
+        b_rng = np.random.default_rng(sem["seed"] + 11)
+        x_cur = -12
+        while x_cur < rw + 12:
+            bw = int(b_rng.integers(max(22, rw // 15), max(48, rw // 8)))
+            bh = int(b_rng.integers(int(rh * 0.10), int(rh * 0.34)))
+            city_bldgs.append((x_cur, horiz_y - bh, x_cur + bw - 2, horiz_y))
+            for wy in range(horiz_y - bh + 12, horiz_y - 10, 18):
+                for wx in range(x_cur + 8, x_cur + bw - 12, 14):
+                    if b_rng.random() > 0.52:
+                        city_wins.append((wx, wy, wx + 5, wy + 7))
+            x_cur += bw
+
+    return {
+        "sky_base": sky_base,
+        "cyber_bldgs": cyber_bldgs,
+        "city_bldgs": city_bldgs,
+        "city_wins": city_wins,
+    }
+
+
+def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_particles,
+                           logo_img=None, scene_cache=None, profile="ultra"):
     """Render one crisp stylized animated frame (BGR uint8) at internal working size."""
     import cv2
     import numpy as np
 
     p = (t_local / max(0.1, dur)) % 1.0
-    bob = math.sin(t_local * 3.2)
+    bob_amp = 1.45 if profile == "cartoon" else 1.0
+    bob = math.sin(t_local * (4.2 if profile == "cartoon" else 3.2)) * bob_amp
     blink = 1.0 if (t_local % 3.4) > 0.13 else 0.12
     accent = sem["accent"]
     setting = sem["setting"]
-    subject = sem["subject"]
+    subject = "kinetic" if (profile == "kinetic" and sem["subject"] != "logo") else sem["subject"]
+    eff_style = "anime" if profile == "sakuga" else ("claymation" if profile == "stopmo" else style)
+    plx = math.sin(p * math.pi * 2.0) if profile == "cinema" else 0.0
 
-    # 1. Smooth vertical sky gradient
-    y_grad = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None, None]
-    top = np.array(sem["sky_top"], dtype=np.float32)[None, None, :]
-    bot = np.array(sem["sky_bot"], dtype=np.float32)[None, None, :]
-    img = (top * (1.0 - y_grad) + bot * y_grad).astype(np.uint8)
-    img = np.broadcast_to(img, (rh, rw, 3)).copy()
+    # 1. Fast precomputed sky gradient copy
+    if scene_cache is not None:
+        img = scene_cache["sky_base"].copy()
+    else:
+        y_grad = np.linspace(0.0, 1.0, rh, dtype=np.float32)[:, None, None]
+        top = np.array(sem["sky_top"], dtype=np.float32)[None, None, :]
+        bot = np.array(sem["sky_bot"], dtype=np.float32)[None, None, :]
+        img = np.broadcast_to((top * (1.0 - y_grad) + bot * y_grad).astype(np.uint8), (rh, rw, 3)).copy()
 
     # Soft volumetric sun / moon / glow orb (1/4-res fast bloom)
-    sun_x = int(rw * (0.72 - 0.08 * p)) if setting != "studio" else rw // 2
+    sun_x = int(rw * (0.72 - 0.08 * p) - plx * rw * 0.025) if setting != "studio" else rw // 2
     sun_y = int(rh * (0.24 if setting in ("garden", "forest", "ocean") else 0.36))
-    sun_r = int(min(rw, rh) * (0.34 if style in ("3d", "anime", "cyberpunk") else 0.24))
+    sun_r = int(min(rw, rh) * (0.38 if (profile == "cinema" or eff_style in ("3d", "anime", "cyberpunk")) else 0.24))
     orb_col = (190, 235, 255) if setting in ("garden", "ocean") else accent
-    img = _fast_glow_add(img, sun_x, sun_y, sun_r, orb_col, 0.52)
+    img = _fast_glow_add(img, sun_x, sun_y, sun_r, orb_col, 0.58 if profile == "cinema" else 0.50)
     if setting in ("sunset", "city", "garden", "cyber"):
         cv2.circle(img, (sun_x, sun_y), max(14, sun_r // 4), (225, 246, 255), -1, cv2.LINE_AA)
+    if profile == "cinema" and setting != "studio":
+        # Subtle horizontal anamorphic lens flare streak
+        cv2.line(img, (max(0, sun_x - sun_r), sun_y), (min(rw - 1, sun_x + sun_r), sun_y),
+                 (225, 240, 255), 1, cv2.LINE_AA)
 
-    # Setting-specific layered parallax background
+    # Setting-specific layered parallax background (using cached geometry!)
     horiz_y = int(rh * 0.66)
     if setting == "cyber":
-        # Perspective synthwave neon grid
         cv2.rectangle(img, (0, horiz_y), (rw, rh), (24, 10, 28), -1)
         for k in range(1, 12):
             frac = ((k / 11.0) + (t_local * 0.45)) % 1.0
@@ -1095,29 +1222,19 @@ def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_parti
         for k in range(-8, 9):
             bx = int(rw * 0.5 + k * rw * 0.16)
             cv2.line(img, (rw // 2, horiz_y), (bx, rh), (235, 215, 50), 1, cv2.LINE_AA)
-        # Neon skyline silhouettes
-        b_rng = np.random.default_rng(sem["seed"] + 3)
-        x_cur = -10
-        while x_cur < rw + 10:
-            bw = int(b_rng.integers(max(18, rw // 18), max(36, rw // 9)))
-            bh = int(b_rng.integers(int(rh * 0.08), int(rh * 0.30)))
-            cv2.rectangle(img, (x_cur, horiz_y - bh), (x_cur + bw - 3, horiz_y), (22, 14, 34), -1)
-            cv2.rectangle(img, (x_cur, horiz_y - bh), (x_cur + bw - 3, horiz_y), (185, 55, 195), 1)
-            x_cur += bw
+        bldgs = scene_cache["cyber_bldgs"] if scene_cache else []
+        shift_x = int(plx * 10)
+        for (x1, y1, x2, y2) in bldgs:
+            cv2.rectangle(img, (x1 + shift_x, y1), (x2 + shift_x, y2), (22, 14, 34), -1)
+            cv2.rectangle(img, (x1 + shift_x, y1), (x2 + shift_x, y2), (185, 55, 195), 1)
     elif setting == "city":
-        b_rng = np.random.default_rng(sem["seed"] + 11)
-        x_cur = -12
-        while x_cur < rw + 12:
-            bw = int(b_rng.integers(max(22, rw // 15), max(48, rw // 8)))
-            bh = int(b_rng.integers(int(rh * 0.10), int(rh * 0.34)))
-            col = (34, 24, 46)
-            cv2.rectangle(img, (x_cur, horiz_y - bh), (x_cur + bw - 2, horiz_y), col, -1)
-            # Glowing warm windows
-            for wy in range(horiz_y - bh + 12, horiz_y - 10, 18):
-                for wx in range(x_cur + 8, x_cur + bw - 12, 14):
-                    if b_rng.random() > 0.52:
-                        cv2.rectangle(img, (wx, wy), (wx + 5, wy + 7), (140, 220, 255), -1)
-            x_cur += bw
+        bldgs = scene_cache["city_bldgs"] if scene_cache else []
+        wins = scene_cache["city_wins"] if scene_cache else []
+        shift_x = int(plx * 12)
+        for (x1, y1, x2, y2) in bldgs:
+            cv2.rectangle(img, (x1 + shift_x, y1), (x2 + shift_x, y2), (34, 24, 46), -1)
+        for (wx1, wy1, wx2, wy2) in wins:
+            cv2.rectangle(img, (wx1 + shift_x, wy1), (wx2 + shift_x, wy2), (140, 220, 255), -1)
         cv2.rectangle(img, (0, horiz_y), (rw, rh), sem["ground"], -1)
     elif setting == "ocean":
         # Sunbeams angling down into water
@@ -1425,30 +1542,24 @@ def _draw_procedural_frame(rw, rh, t_local, dur, sem, style, lip_open, rng_parti
             col = (195, 240, 255) if (int(ph * 10) % 2 == 0) else accent
             cv2.circle(img, (sx, sy), max(2, int(sz * 4.0)), col, -1, cv2.LINE_AA)
 
-    # 4. Style-specific post-processing
-    if style == "pixel":
+    # 4. Style-specific post-processing (cached masks/grain, fast downsampled wash)
+    if eff_style == "pixel":
         pw, ph = max(48, rw // 6), max(48, rh // 6)
         tiny = cv2.resize(img, (pw, ph), interpolation=cv2.INTER_AREA)
         tiny = (tiny // 32) * 32 + 16
         img = cv2.resize(tiny, (rw, rh), interpolation=cv2.INTER_NEAREST)
-        img[::4, :, :] = (img[::4, :, :].astype(np.float32) * 0.88).astype(np.uint8)
-    elif style == "claymation":
-        n_rng = np.random.default_rng(sem["seed"] + int(t_local * 6))
-        grain = n_rng.normal(0.0, 4.5, img.shape).astype(np.float32)
-        img = np.clip(img.astype(np.float32) + grain, 0, 255).astype(np.uint8)
-    elif style in ("3d", "cyberpunk"):
-        # Cached soft cinema vignette mask
-        vig = _VIG_CACHE.get((rw, rh))
-        if vig is None:
-            yy, xx = np.ogrid[:rh, :rw]
-            dist = ((xx - rw * 0.5) / (rw * 0.62)) ** 2 + ((yy - rh * 0.5) / (rh * 0.62)) ** 2
-            vig = np.clip(1.0 - 0.28 * dist, 0.68, 1.0).astype(np.float32)[..., None]
-            if len(_VIG_CACHE) > 8:
-                _VIG_CACHE.clear()
-            _VIG_CACHE[(rw, rh)] = vig
+        img[::4, :, :] = ((img[::4, :, :].astype(np.uint16) * 224) >> 8).astype(np.uint8)
+    elif eff_style == "claymation":
+        grain = _get_clay_grain(rw, rh, int(t_local * 6))
+        img = np.clip(img.astype(np.int16) + grain, 0, 255).astype(np.uint8)
+    elif eff_style in ("3d", "cyberpunk") or profile == "cinema":
+        vig = _get_vignette_mask(rw, rh)
         img = (img.astype(np.float32) * vig).astype(np.uint8)
-    elif style == "watercolor":
-        img = cv2.addWeighted(img, 0.90, cv2.GaussianBlur(img, (0, 0), 3.0), 0.14, 4)
+    elif eff_style == "watercolor":
+        sm = cv2.resize(img, (max(32, rw // 2), max(32, rh // 2)), interpolation=cv2.INTER_AREA)
+        sm = cv2.GaussianBlur(sm, (0, 0), 1.8)
+        up = cv2.resize(sm, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        img = cv2.addWeighted(img, 0.88, up, 0.16, 4)
 
     return img
 
@@ -1480,6 +1591,170 @@ def _blend_transition(frame_a, frame_b, alpha, kind="crossfade"):
         zoomed = cv2.resize(src[y0:y0 + nh, x0:x0 + nw], (w, h), interpolation=cv2.INTER_LINEAR)
         return cv2.addWeighted(zoomed, 0.75, frame_b if a >= 0.5 else frame_a, 0.25, 0)
     return cv2.addWeighted(frame_a, 1.0 - a, frame_b, a, 0)
+
+
+# --------------------------------------------------------------------------- #
+# Free Keyless AI Keyframe Fetchers (Pollinations Classic + Local SD WebUI)
+# --------------------------------------------------------------------------- #
+def _keyframe_cache_dir():
+    d = os.path.join(tempfile.gettempdir(), "clipforge_kf_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _prune_kf_cache(cache_dir, max_files=40):
+    try:
+        entries = [
+            (e.stat(follow_symlinks=False).st_mtime, e.path)
+            for e in os.scandir(cache_dir)
+            if e.is_file(follow_symlinks=False) and e.name.endswith((".jpg", ".png"))
+        ]
+        if len(entries) > max_files:
+            entries.sort()
+            for _mt, fp in entries[: len(entries) - max_files]:
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _pollinations_dims(aspect="9:16"):
+    """Fit aspect ratio inside the anonymous Pollinations 768x768 pixel-area limit."""
+    rw, rh = (ANIM_ASPECTS.get(aspect) or ANIM_ASPECTS["9:16"])["ratio"]
+    max_area = 768 * 768
+    sc = math.sqrt(max_area / float(rw * rh))
+    w = max(256, int(round(rw * sc / 16.0)) * 16)
+    h = max(256, int(round(rh * sc / 16.0)) * 16)
+    while w * h > max_area and w > 256 and h > 256:
+        if w >= h:
+            w -= 16
+        else:
+            h -= 16
+    return w, h
+
+
+def _is_valid_image_bytes(data):
+    if not data or len(data) < 1024:
+        return False
+    # JPEG, PNG, or WebP header magic
+    return (
+        data.startswith(b"\xff\xd8\xff")
+        or data.startswith(b"\x89PNG\r\n\x1a\n")
+        or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")
+    )
+
+
+def _fetch_pollinations_keyframe(prompt, style, aspect, seed, out_img, logf=print, cancel_event=None):
+    """Fetch a free keyless AI keyframe via Pollinations anonymous endpoint (cached, safe fallback)."""
+    global _POLLINATIONS_SKIP_UNTIL
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Cancelled by user.")
+    w, h = _pollinations_dims(aspect)
+    styled = enhance_animation_prompt(prompt, style=style, camera="static")[:420]
+    ckey = hashlib.sha256(f"{styled}|{w}x{h}|{seed}".encode("utf-8")).hexdigest()[:20]
+    cdir = _keyframe_cache_dir()
+    cached = os.path.join(cdir, f"kf_{ckey}.jpg")
+    if os.path.isfile(cached) and os.path.getsize(cached) > 1024:
+        shutil.copy2(cached, out_img)
+        logf("Reused cached free AI keyframe (0 ms).")
+        return out_img
+
+    with _POLLINATIONS_LOCK:
+        wait_rem = _POLLINATIONS_SKIP_UNTIL - time.monotonic()
+        if wait_rem > 0:
+            logf(f"Free public keyframe rate-limit cooldown ({int(wait_rem)}s left) - using local Cinema Director.")
+            return None
+
+    eng.ensure_ssl_certs()
+    q_prompt = urllib.parse.quote(styled, safe="")
+    url = f"https://image.pollinations.ai/prompt/{q_prompt}?width={w}&height={h}&seed={int(seed)}&safe=false"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"ClipForge/{eng.APP_VERSION}", "Accept": "image/*"},
+        method="GET",
+    )
+    logf(f"Fetching free keyless AI keyframe ({w}x{h})...")
+    try:
+        with urllib.request.urlopen(req, timeout=18) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            data = resp.read(12 * 1024 * 1024)
+        if "image" not in ctype or not _is_valid_image_bytes(data):
+            logf("Public keyframe endpoint returned non-image response - using local Cinema Director.")
+            return None
+        tmp_c = cached + ".part"
+        with open(tmp_c, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_c, cached)
+        shutil.copy2(cached, out_img)
+        _prune_kf_cache(cdir)
+        logf(f"Free AI keyframe ready ({len(data) // 1024} KB).")
+        return out_img
+    except urllib.error.HTTPError as he:
+        retry_s = 50.0
+        try:
+            ra = he.headers.get("Retry-After")
+            if ra and str(ra).strip().isdigit():
+                retry_s = max(15.0, min(180.0, float(int(ra))))
+        except Exception:
+            pass
+        if he.code in (402, 429, 503):
+            with _POLLINATIONS_LOCK:
+                _POLLINATIONS_SKIP_UNTIL = time.monotonic() + retry_s
+        logf(f"Free public keyframe busy (HTTP {he.code}) - using local Cinema Director.")
+        return None
+    except Exception as e:
+        with _POLLINATIONS_LOCK:
+            _POLLINATIONS_SKIP_UNTIL = time.monotonic() + 30.0
+        logf(f"Free public keyframe unavailable ({str(e)[:90]}) - using local Cinema Director.")
+        return None
+
+
+def _fetch_local_sd_keyframe(prompt, style, aspect, seed, out_img, base_url="http://127.0.0.1:7860", logf=print):
+    """Use a user's running local Automatic1111/Forge WebUI (zero API key), or return None."""
+    probe_url = base_url.rstrip("/") + "/sdapi/v1/sd-models"
+    try:
+        with urllib.request.urlopen(probe_url, timeout=1.2) as r:
+            if r.status != 200:
+                return None
+    except Exception:
+        logf("Local SD WebUI (127.0.0.1:7860) not detected - using local Cinema Director.")
+        return None
+
+    w, h = _pollinations_dims(aspect)
+    body = json.dumps({
+        "prompt": enhance_animation_prompt(prompt, style=style, camera="static")[:1000],
+        "negative_prompt": "blurry, low quality, distorted, watermark, text",
+        "width": w,
+        "height": h,
+        "steps": 18,
+        "cfg_scale": 6.5,
+        "seed": int(seed),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/sdapi/v1/txt2img",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    logf(f"Generating keyframe on local SD WebUI ({w}x{h})...")
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        imgs = res.get("images") or []
+        if not imgs:
+            return None
+        raw = base64.b64decode(imgs[0].split(",", 1)[-1])
+        if not _is_valid_image_bytes(raw):
+            return None
+        with open(out_img, "wb") as fh:
+            fh.write(raw)
+        logf("Local SD WebUI keyframe ready.")
+        return out_img
+    except Exception as e:
+        logf(f"Local SD WebUI fallback ({str(e)[:90]}) - using local Cinema Director.")
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -1580,7 +1855,7 @@ def normalize_animation_request(payload):
     if style not in ANIMATION_STYLE_IDS:
         style = "3d"
     model = str(payload.get("model") or "forge-ultra").strip().lower()
-    if model not in ANIMATION_MODEL_MAP:
+    if model not in ANIMATION_MODEL_MAP and model not in _OPTIONAL_CLOUD_MODELS:
         model = "forge-ultra"
     aspect = str(payload.get("aspect") or "9:16").strip()
     if aspect not in ANIM_ASPECTS:
@@ -1718,42 +1993,102 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
     fps = cfg["fps"]
     sr = 24000
     scenes = cfg["scenes"]
-    model_info = ANIMATION_MODEL_MAP[cfg["model"]]
-
-    # Check optional BYOK key early
+    model_id = cfg["model"]
     keys = load_ai_keys(masked=False)
-    req_key = model_info.get("requires_key")
-    api_key = keys.get(req_key, "") if req_key else ""
-    if req_key and not api_key:
-        raise ValueError(
-            f"{model_info['name']} requires your own {req_key.upper()} API key. "
-            "Open 'API Keys' in AI Animator to add it, or choose 'ClipForge Ultra (Local)' for free offline generation."
-        )
+
+    # Zero-API-key guarantee: never fail when no cloud key is present!
+    if model_id in _OPTIONAL_CLOUD_MODELS:
+        opt_info = _OPTIONAL_CLOUD_MODELS[model_id]
+        req_key = opt_info.get("requires_key")
+        api_key = keys.get(req_key, "") if req_key else ""
+        if api_key:
+            model_info = opt_info
+        else:
+            logf(f"No {req_key.upper()} key set for {opt_info['name']} - rendering free with AI Cinema Keyframe (no key needed).")
+            model_info = ANIMATION_MODEL_MAP["ai-keyframe-free"]
+            api_key = ""
+    else:
+        model_info = ANIMATION_MODEL_MAP.get(model_id, ANIMATION_MODEL_MAP["forge-ultra"])
+        api_key = ""
+
+    render_profile = model_info.get("profile") or "ultra"
+    engine_used = model_info["id"]
 
     tmpdir = tempfile.mkdtemp(prefix="clipforge_anim_")
     try:
-        # 1. Optional BYOK cloud video direct path (fal.ai)
+        # 1. Optional AI keyframe / cloud video acquisition (all keyless paths auto-fallback!)
         cloud_video_path = None
-        if model_info["provider"] == "fal":
+        if model_info["provider"] == "fal" and api_key:
             if progress_cb:
                 progress_cb(10, f"Generating via {model_info['name']}...")
-            cloud_video_path = os.path.join(tmpdir, "cloud_raw.mp4")
-            _fetch_fal_video(
-                model_info, scenes[0]["prompt"], scenes[0]["style"], cfg["aspect"],
-                scenes[0]["duration"], scenes[0].get("ref_image_path"), api_key,
-                cloud_video_path, logf=logf, cancel_event=cancel_event,
-            )
-        elif model_info["provider"] == "openai":
+            try:
+                cloud_video_path = os.path.join(tmpdir, "cloud_raw.mp4")
+                _fetch_fal_video(
+                    model_info, scenes[0]["prompt"], scenes[0]["style"], cfg["aspect"],
+                    scenes[0]["duration"], scenes[0].get("ref_image_path"), api_key,
+                    cloud_video_path, logf=logf, cancel_event=cancel_event,
+                )
+            except InterruptedError:
+                raise
+            except Exception as ce:
+                logf(f"Cloud video fallback ({str(ce)[:100]}) - continuing locally with Cinema Director.")
+                cloud_video_path = None
+                render_profile = "cinema"
+                engine_used = "forge-cinema"
+        elif model_info["provider"] == "openai" and api_key:
             for si, sc in enumerate(scenes):
                 if sc.get("ref_image_path"):
                     continue
                 if progress_cb:
                     progress_cb(8 + int(si * 12 / max(1, len(scenes))), f"Generating OpenAI keyframe {si+1}/{len(scenes)}...")
                 kf = os.path.join(tmpdir, f"kf_{si}.png")
-                _fetch_openai_keyframe(sc["prompt"], sc["style"], cfg["aspect"], api_key, kf, logf=logf)
-                sc["ref_image_path"] = kf
+                try:
+                    _fetch_openai_keyframe(sc["prompt"], sc["style"], cfg["aspect"], api_key, kf, logf=logf)
+                    sc["ref_image_path"] = kf
+                except Exception as oe:
+                    logf(f"OpenAI keyframe fallback ({str(oe)[:90]}) - using local Cinema Director.")
+                    engine_used = "forge-cinema"
+                    break
+        elif model_info["provider"] == "pollinations":
+            got_any_kf = False
+            for si, sc in enumerate(scenes):
+                if sc.get("ref_image_path") or sc.get("style") == "logo":
+                    continue
+                if progress_cb:
+                    progress_cb(8 + int(si * 10 / max(1, len(scenes))), f"Fetching free AI keyframe {si+1}/{len(scenes)}...")
+                kf = os.path.join(tmpdir, f"kf_{si}.jpg")
+                res_kf = _fetch_pollinations_keyframe(
+                    sc["prompt"], sc["style"], cfg["aspect"], cfg["seed"] + si * 97,
+                    kf, logf=logf, cancel_event=cancel_event,
+                )
+                if res_kf:
+                    sc["ref_image_path"] = res_kf
+                    got_any_kf = True
+                else:
+                    # Respect anonymous rate limit on remaining scenes without stalling
+                    break
+            if not got_any_kf:
+                engine_used = "forge-cinema"
+        elif model_info["provider"] == "local-sd":
+            got_any_sd = False
+            for si, sc in enumerate(scenes):
+                if sc.get("ref_image_path") or sc.get("style") == "logo":
+                    continue
+                if progress_cb:
+                    progress_cb(8 + int(si * 10 / max(1, len(scenes))), f"Local SD keyframe {si+1}/{len(scenes)}...")
+                kf = os.path.join(tmpdir, f"sd_{si}.png")
+                res_kf = _fetch_local_sd_keyframe(
+                    sc["prompt"], sc["style"], cfg["aspect"], cfg["seed"] + si * 97, kf, logf=logf,
+                )
+                if res_kf:
+                    sc["ref_image_path"] = res_kf
+                    got_any_sd = True
+                else:
+                    break
+            if not got_any_sd:
+                engine_used = "forge-cinema"
 
-        # 2. Voiceover narration per scene (or full script across scenes)
+        # 2. Voiceover narration (parallel across storyboard scenes, graceful offline degradation!)
         if progress_cb:
             progress_cb(18, "Synthesizing voiceover narration...")
         voice_engine_used = "none"
@@ -1765,37 +2100,67 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
             if full_script_only:
                 vwav = os.path.join(tmpdir, "voice_full.wav")
                 logf(f"Synthesizing voiceover ({cfg['voice']})...")
-                _, vdur, vwords, veng = synthesize_voiceover(
-                    cfg["narration"], cfg["voice"], vwav,
-                    rate=cfg["voice_speed"], pitch_hz=cfg["voice_pitch"],
-                    logf=logf, cancel_event=cancel_event,
-                )
-                voice_engine_used = veng
-                vdata, _ = eng.read_wav_mono(vwav)
-                # Distribute extra duration proportionally across scenes if auto_fit_voice
-                cur_total = sum(sc["duration"] for sc in scenes)
-                if cfg["auto_fit_voice"] and vdur + 0.5 > cur_total:
-                    ratio = (vdur + 0.6) / max(0.5, cur_total)
-                    for sc in scenes:
-                        sc["duration"] = round(sc["duration"] * ratio, 2)
-                scene_voices = [("FULL", vdata, vdur, vwords)]
-            elif any_scene_narr:
-                for si, sc in enumerate(scenes):
-                    ntxt = sc.get("narration", "").strip()
-                    if not ntxt:
-                        scene_voices.append((si, None, 0.0, []))
-                        continue
-                    vwav = os.path.join(tmpdir, f"voice_{si}.wav")
-                    logf(f"Synthesizing scene {si+1}/{len(scenes)} voiceover ({cfg['voice']})...")
+                try:
                     _, vdur, vwords, veng = synthesize_voiceover(
-                        ntxt, cfg["voice"], vwav,
+                        cfg["narration"], cfg["voice"], vwav,
                         rate=cfg["voice_speed"], pitch_hz=cfg["voice_pitch"],
                         logf=logf, cancel_event=cancel_event,
                     )
                     voice_engine_used = veng
                     vdata, _ = eng.read_wav_mono(vwav)
-                    if cfg["auto_fit_voice"] and vdur + 0.4 > sc["duration"]:
-                        sc["duration"] = round(vdur + 0.45, 2)
+                    cur_total = sum(sc["duration"] for sc in scenes)
+                    if cfg["auto_fit_voice"] and vdur + 0.5 > cur_total:
+                        ratio = (vdur + 0.6) / max(0.5, cur_total)
+                        for sc in scenes:
+                            sc["duration"] = round(sc["duration"] * ratio, 2)
+                    scene_voices = [("FULL", vdata, vdur, vwords)]
+                except InterruptedError:
+                    raise
+                except Exception as ve:
+                    logf(f"Voiceover skipped ({str(ve)[:100]}) - keeping soundtrack & timed captions.")
+                    cur_total = sum(sc["duration"] for sc in scenes)
+                    est_words = _estimate_word_timings(cfg["narration"], max(1.5, cur_total - 0.4))
+                    scene_voices = [("FULL", np.zeros(1, dtype=np.float32), 0.0, est_words)]
+            elif any_scene_narr:
+                def _do_scene_voice(si_sc):
+                    si, sc = si_sc
+                    ntxt = sc.get("narration", "").strip()
+                    if not ntxt:
+                        return (si, None, 0.0, [], "none")
+                    vwav = os.path.join(tmpdir, f"voice_{si}.wav")
+                    try:
+                        _, vdur, vwords, veng = synthesize_voiceover(
+                            ntxt, cfg["voice"], vwav,
+                            rate=cfg["voice_speed"], pitch_hz=cfg["voice_pitch"],
+                            logf=logf, cancel_event=cancel_event,
+                        )
+                        vdata, _ = eng.read_wav_mono(vwav)
+                        return (si, vdata, vdur, vwords, veng)
+                    except InterruptedError:
+                        raise
+                    except Exception as ve:
+                        logf(f"Scene {si+1} voiceover skipped ({str(ve)[:90]}) - keeping timed captions.")
+                        est = _estimate_word_timings(ntxt, max(1.2, sc["duration"] - 0.3))
+                        return (si, None, 0.0, est, "none")
+
+                n_jobs = sum(1 for sc in scenes if sc.get("narration", "").strip())
+                logf(f"Synthesizing voiceover for {n_jobs} scene(s) ({cfg['voice']})...")
+                if n_jobs > 1:
+                    results_map = {}
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, n_jobs)) as ex:
+                        futs = {ex.submit(_do_scene_voice, (si, sc)): si for si, sc in enumerate(scenes)}
+                        for fut in concurrent.futures.as_completed(futs):
+                            si, vdata, vdur, vwords, veng = fut.result()
+                            results_map[si] = (si, vdata, vdur, vwords, veng)
+                    ordered = [results_map[i] for i in range(len(scenes))]
+                else:
+                    ordered = [_do_scene_voice((si, sc)) for si, sc in enumerate(scenes)]
+
+                for si, vdata, vdur, vwords, veng in ordered:
+                    if veng != "none":
+                        voice_engine_used = veng
+                    if vdata is not None and cfg["auto_fit_voice"] and vdur + 0.4 > scenes[si]["duration"]:
+                        scenes[si]["duration"] = round(vdur + 0.45, 2)
                     scene_voices.append((si, vdata, vdur, vwords))
 
         # Build master audio timeline (voiceover + sidechain-ducked soundtrack + transition whooshes)
@@ -1826,14 +2191,14 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
         else:
             for item in scene_voices:
                 si, vdata, _vdur, vwords = item
-                if vdata is None:
-                    continue
                 sc_start = scene_spans[si][0] + 0.15
-                a = int(sc_start * sr)
-                b = min(total_samples, a + len(vdata))
-                if b > a:
-                    voice_track[a:b] += vdata[:b - a]
-                all_words.extend((round(ws + sc_start, 3), round(we + sc_start, 3), wt) for ws, we, wt in vwords)
+                if vdata is not None and len(vdata) > 0:
+                    a = int(sc_start * sr)
+                    b = min(total_samples, a + len(vdata))
+                    if b > a:
+                        voice_track[a:b] += vdata[:b - a]
+                if vwords:
+                    all_words.extend((round(ws + sc_start, 3), round(we + sc_start, 3), wt) for ws, we, wt in vwords)
 
         music_track = _build_soundtrack(cfg["soundtrack"], total_dur, sr=sr,
                                         seed=cfg["seed"], transition_times=trans_times)
@@ -1978,10 +2343,13 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
                         else:
                             bgr = raw_img[:, :, :3] if raw_img.ndim == 3 and raw_img.shape[2] == 4 else raw_img
                             ref_canvas = _stylize_reference_image(bgr, sc["style"], work_w, work_h)
+                scene_cache = _build_scene_cache(pad_w, pad_h, sem) if ref_canvas is None else None
                 prepared.append({
                     "start": sa, "end": sb, "dur": max(0.2, sb - sa),
                     "sc": sc, "sem": sem, "parts": parts,
                     "ref_canvas": ref_canvas, "logo": logo_for_scene,
+                    "scene_cache": scene_cache,
+                    "last_key": None, "last_raw": None,
                 })
 
             cmd = [
@@ -2027,8 +2395,8 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
                 tl = max(0.0, t_abs - ps["start"])
                 prog = min(1.0, tl / ps["dur"])
                 sc = ps["sc"]
-                # Authentic stop-motion cadence quantization for claymation when rendered at >12fps
-                tl_eff = math.floor(tl * 10.0) / 10.0 if (sc["style"] == "claymation" and fps > 12) else tl
+                is_stopmo = (sc["style"] == "claymation" or render_profile == "stopmo") and fps > 12
+                tl_eff = math.floor(tl * 10.0) / 10.0 if is_stopmo else tl
                 if ps["ref_canvas"] is not None:
                     canvas = ps["ref_canvas"].copy()
                     # Overlay subtle animated particles on stylized reference image
@@ -2037,10 +2405,19 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
                         sy = int(((py0 - tl_eff * spd * 0.18) % 1.0) * pad_h)
                         cv2.circle(canvas, (sx, sy), max(2, int(sz * 3.0)), ps["sem"]["accent"], -1, cv2.LINE_AA)
                     return _apply_camera_crop(canvas, work_w, work_h, prog, sc["camera"], cfg["motion_intensity"])
+                # Stop-motion frame reuse cache (3x-6x speedup when rendering stepped claymation at 30/60fps!)
+                if is_stopmo:
+                    step_key = (tl_eff, round(lip_val, 1))
+                    if ps["last_key"] == step_key and ps["last_raw"] is not None:
+                        return _apply_camera_crop(ps["last_raw"], work_w, work_h, prog, sc["camera"], cfg["motion_intensity"])
                 raw_f = _draw_procedural_frame(
                     pad_w, pad_h, tl_eff, ps["dur"], ps["sem"], sc["style"],
                     lip_val, ps["parts"], logo_img=ps["logo"],
+                    scene_cache=ps["scene_cache"], profile=render_profile,
                 )
+                if is_stopmo:
+                    ps["last_key"] = (tl_eff, round(lip_val, 1))
+                    ps["last_raw"] = raw_f
                 return _apply_camera_crop(raw_f, work_w, work_h, prog, sc["camera"], cfg["motion_intensity"])
 
             try:
@@ -2075,7 +2452,12 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
                                     [int(cv2.IMWRITE_JPEG_QUALITY), 86])
                         saved_thumb = True
 
-                    proc.stdin.write(frame.tobytes())
+                    try:
+                        proc.stdin.write(frame.tobytes())
+                    except (BrokenPipeError, OSError) as pipe_err:
+                        te.join(timeout=2)
+                        err_txt = b"".join(err_tail).decode("utf-8", errors="replace")
+                        raise RuntimeError(f"FFmpeg pipe closed early: {err_txt[-800:] or pipe_err}") from pipe_err
                     now = time.monotonic()
                     if progress_cb and (now - last_prog >= 0.45 or fi == total_frames - 1):
                         pct = 28 + int((fi + 1) * 66 / float(total_frames))
@@ -2136,6 +2518,7 @@ def generate_animation_video(payload, outdir, brand_kit=None, logf=print, progre
             "prompt": cfg["prompt"],
             "style": cfg["style"],
             "model": cfg["model"],
+            "engine_used": engine_used,
             "aspect": cfg["aspect"],
             "resolution": cfg["resolution"],
             "width": out_w,

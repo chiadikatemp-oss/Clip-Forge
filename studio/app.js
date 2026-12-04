@@ -2263,6 +2263,7 @@
     $("anim-result-video").classList.toggle("hidden", !isRes);
     $("btn-anim-play-preview").classList.toggle("hidden", isRes);
     if (isRes) {
+      stopAnimCanvasLoop();
       const v = $("anim-result-video");
       if (v.src !== location.origin + animState.activeResult.video_url) {
         v.src = animState.activeResult.video_url;
@@ -2270,6 +2271,9 @@
       v.play().catch(() => {});
     } else {
       try { $("anim-result-video").pause(); } catch (_) {}
+      if ($("view-animator") && !$("view-animator").classList.contains("hidden")) {
+        startAnimCanvasLoop();
+      }
     }
   }
 
@@ -2354,12 +2358,16 @@
     im.src = data.url;
   }
 
+  let voicePreviewSeq = 0;
   async function previewAnimatorVoice() {
     const voice = $("anim-voice").value;
     if (!voice || voice === "none") {
       toast("Pick a narrator voice first.", "err");
       return;
     }
+    const seq = ++voicePreviewSeq;
+    try { $("anim-voice-audio").pause(); } catch (_) {}
+    if ("speechSynthesis" in window) { try { window.speechSynthesis.cancel(); } catch (_) {} }
     const text = ($("anim-narration").value.trim() || "Welcome to ClipForge AI Animation Studio. Every great story begins with one spark.").slice(0, 220);
     const btn = $("btn-anim-preview-voice");
     btn.disabled = true;
@@ -2373,14 +2381,15 @@
           voice_speed: parseFloat($("anim-voice-speed").value) || 1.0,
           voice_pitch: parseInt($("anim-voice-pitch").value, 10) || 0,
         }),
-        timeoutMs: 38000,
+        timeoutMs: 18000,
       });
+      if (seq !== voicePreviewSeq) return;
       const au = $("anim-voice-audio");
       au.src = res.url;
       await au.play();
-      toast(`Playing ${res.engine} preview (${res.duration}s)`, "ok");
+      toast(`Playing ${res.engine} preview (${res.duration}s${res.cached ? " · cached" : ""})`, "ok");
     } catch (err) {
-      // Friendly browser Web Speech API audition fallback when previewing offline without TTS backend
+      if (seq !== voicePreviewSeq) return;
       if ("speechSynthesis" in window) {
         try {
           window.speechSynthesis.cancel();
@@ -2395,8 +2404,10 @@
         toast(err.message, "err");
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Preview";
+      if (seq === voicePreviewSeq) {
+        btn.disabled = false;
+        btn.textContent = "Preview";
+      }
     }
   }
 
@@ -2405,7 +2416,8 @@
     $("btn-stage-result").classList.remove("hidden");
     setAnimStageMode("result");
     $("anim-result-actions").classList.remove("hidden");
-    $("anim-res-meta").textContent = `${rec.width}×${rec.height} · ${rec.fps} fps · ${rec.duration}s · ${rec.style.toUpperCase()} · Seed ${rec.seed}` +
+    const engTag = rec.engine_used ? ` · ${rec.engine_used}` : "";
+    $("anim-res-meta").textContent = `${rec.width}×${rec.height} · ${rec.fps} fps · ${rec.duration}s · ${rec.style.toUpperCase()}${engTag} · Seed ${rec.seed}` +
       (rec.voice_engine && rec.voice_engine !== "none" ? ` · Voice: ${rec.voice_engine}` : "");
     const btns = $("anim-res-btns");
     btns.innerHTML = "";
@@ -2517,29 +2529,35 @@
         body: JSON.stringify(payload),
       });
       animState.jobId = job.id;
+      let pollErrs = 0;
+      const resetGenBtn = () => {
+        animState.jobId = null;
+        $("btn-anim-generate").disabled = false;
+        $("btn-anim-generate").textContent = "Generate Animation Video";
+        $("btn-anim-cancel").classList.add("hidden");
+      };
       const poll = async () => {
         if (animState.jobId !== job.id) return;
         try {
           const j = await api(`/api/jobs/${job.id}`, { timeoutMs: 12000 });
+          pollErrs = 0;
           $("anim-prog-fill").style.width = `${Math.max(4, j.progress || 0)}%`;
           $("anim-prog-pct").textContent = `${j.progress || 0}%`;
           $("anim-prog-stage").textContent = j.stage || "";
           const logs = j.logs || [];
           if (logs.length !== animState.lastLogCount) {
             const box = $("anim-prog-log");
+            const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 36;
             box.classList.remove("hidden");
             box.textContent = logs.join("\n");
-            box.scrollTop = box.scrollHeight;
+            if (nearBottom) box.scrollTop = box.scrollHeight;
             animState.lastLogCount = logs.length;
           }
           if (j.status === "running") {
             setTimeout(poll, 650);
             return;
           }
-          animState.jobId = null;
-          $("btn-anim-generate").disabled = false;
-          $("btn-anim-generate").textContent = "Generate Animation Video";
-          $("btn-anim-cancel").classList.add("hidden");
+          resetGenBtn();
           if (j.status === "done" && j.result && j.result.animation) {
             animState.history.unshift(j.result.animation);
             renderAnimHistory();
@@ -2550,8 +2568,15 @@
           } else {
             toast(j.error || "Animation render failed.", "err");
           }
-        } catch (_) {
-          setTimeout(poll, 1200);
+        } catch (pollErr) {
+          pollErrs += 1;
+          if (pollErrs <= 6) {
+            setTimeout(poll, Math.min(5000, 1000 * pollErrs));
+            return;
+          }
+          resetGenBtn();
+          $("anim-prog-stage").textContent = "Lost connection to local server.";
+          toast(pollErr.message || "Lost connection while rendering.", "err");
         }
       };
       poll();
@@ -2769,11 +2794,16 @@
   }
 
   function startAnimCanvasLoop() {
-    if (animState.rafId || !animState.playing) return;
+    if (animState.rafId || !animState.playing || animState.stageMode === "result") return;
     animState.t0 = performance.now() - animState.elapsed * 1000;
+    let lastDraw = 0;
+    const minFrameMs = 1000 / 30; // cap live preview to smooth 30 fps to save CPU/GPU on 120Hz+ displays
     const tick = (now) => {
-      animState.elapsed = (now - animState.t0) / 1000;
-      drawAnimLiveFrame(animState.elapsed);
+      if (now - lastDraw >= minFrameMs) {
+        lastDraw = now;
+        animState.elapsed = (now - animState.t0) / 1000;
+        drawAnimLiveFrame(animState.elapsed);
+      }
       animState.rafId = requestAnimationFrame(tick);
     };
     animState.rafId = requestAnimationFrame(tick);
@@ -2904,39 +2934,41 @@
       } catch (_) { toast("Select and copy the caption text."); }
     });
 
-    // BYOK API Keys Modal
-    const closeKeys = () => $("modal-ai-keys").classList.add("hidden");
-    $("btn-anim-keys").addEventListener("click", async () => {
-      $("inp-key-fal").value = "";
-      $("inp-key-openai").value = "";
-      try {
-        const r = await api("/api/animator/keys");
-        updateKeyLabels(r.keys || {});
-      } catch (_) {}
-      $("modal-ai-keys").classList.remove("hidden");
-    });
-    $("btn-close-keys").addEventListener("click", closeKeys);
-    $("btn-cancel-keys").addEventListener("click", closeKeys);
-    $("modal-ai-keys").addEventListener("click", (e) => { if (e.target === $("modal-ai-keys")) closeKeys(); });
-    $("btn-save-keys").addEventListener("click", async () => {
-      const upd = {};
-      if ($("inp-key-fal").value.trim()) upd.fal = $("inp-key-fal").value.trim();
-      if ($("inp-key-openai").value.trim()) upd.openai = $("inp-key-openai").value.trim();
-      try {
-        const r = await api("/api/animator/keys", { method: "POST", body: JSON.stringify(upd) });
-        updateKeyLabels(r.keys || {});
-        toast("API keys saved locally!", "ok");
-        closeKeys();
-      } catch (e) { toast(e.message, "err"); }
-    });
-    $("btn-clear-keys").addEventListener("click", async () => {
-      try {
-        const r = await api("/api/animator/keys", { method: "POST", body: JSON.stringify({ fal: "", openai: "" }) });
-        updateKeyLabels(r.keys || {});
-        toast("Saved API keys cleared.");
-        closeKeys();
-      } catch (e) { toast(e.message, "err"); }
-    });
+    // Optional BYOK API Keys Modal (only wired if present in DOM)
+    if ($("btn-anim-keys") && $("modal-ai-keys")) {
+      const closeKeys = () => $("modal-ai-keys").classList.add("hidden");
+      $("btn-anim-keys").addEventListener("click", async () => {
+        $("inp-key-fal").value = "";
+        $("inp-key-openai").value = "";
+        try {
+          const r = await api("/api/animator/keys");
+          updateKeyLabels(r.keys || {});
+        } catch (_) {}
+        $("modal-ai-keys").classList.remove("hidden");
+      });
+      $("btn-close-keys").addEventListener("click", closeKeys);
+      $("btn-cancel-keys").addEventListener("click", closeKeys);
+      $("modal-ai-keys").addEventListener("click", (e) => { if (e.target === $("modal-ai-keys")) closeKeys(); });
+      $("btn-save-keys").addEventListener("click", async () => {
+        const upd = {};
+        if ($("inp-key-fal").value.trim()) upd.fal = $("inp-key-fal").value.trim();
+        if ($("inp-key-openai").value.trim()) upd.openai = $("inp-key-openai").value.trim();
+        try {
+          const r = await api("/api/animator/keys", { method: "POST", body: JSON.stringify(upd) });
+          updateKeyLabels(r.keys || {});
+          toast("API keys saved locally!", "ok");
+          closeKeys();
+        } catch (e) { toast(e.message, "err"); }
+      });
+      $("btn-clear-keys").addEventListener("click", async () => {
+        try {
+          const r = await api("/api/animator/keys", { method: "POST", body: JSON.stringify({ fal: "", openai: "" }) });
+          updateKeyLabels(r.keys || {});
+          toast("Saved API keys cleared.");
+          closeKeys();
+        } catch (e) { toast(e.message, "err"); }
+      });
+    }
   }
 
   async function boot() {

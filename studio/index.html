@@ -827,10 +827,10 @@
           <p class="anim-sub">Turn prompts, images, logos, or multi-scene storyboards into stylized 2D, 3D, anime, cartoon, claymation, or pixel videos with expressive narrators, lip-sync &amp; soundtracks.</p>
         </div>
         <div class="anim-hero-actions">
-          <button id="btn-anim-keys" type="button" class="btn btn-secondary btn-sm">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-            API Keys (BYOK)
-          </button>
+          <span class="nokey-pill" title="Every engine works out of the box with zero API keys or signups">
+            <span class="dot-live"></span>
+            No API Key Needed · Free
+          </span>
           <button id="btn-anim-back-clipper" type="button" class="btn btn-ghost btn-sm">&larr; Video Clipper</button>
         </div>
       </div>
@@ -851,8 +851,8 @@
           <!-- Model Selector -->
           <div class="anim-card">
             <div class="anim-card-head">
-              <span class="group-label">1. Video Engine / Model</span>
-              <span id="anim-model-badge" class="badge-local">FREE · OFFLINE</span>
+              <span class="group-label">1. Video Engine / Model <span class="muted">(all zero-key)</span></span>
+              <span id="anim-model-badge" class="badge-local">FREE · NO KEY · OFFLINE</span>
             </div>
             <select id="anim-model" class="select"></select>
             <p id="anim-model-desc" class="muted tiny-txt anim-mt-6"></p>

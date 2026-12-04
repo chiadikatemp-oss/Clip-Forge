@@ -224,7 +224,7 @@ def save_brand_kit(updates):
 
 def cleanup_stale_temp_dirs(max_age_hours=24):
     """Best-effort sweep of orphaned ClipForge temp directories from previous crashed runs."""
-    prefixes = ("clipforge_studio_", "clipforge_cli_", "clipforge_exp_", "clipforge_proj_")
+    prefixes = ("clipforge_studio_", "clipforge_cli_", "clipforge_exp_", "clipforge_proj_", "clipforge_anim_")
     tmp_root = tempfile.gettempdir()
     cutoff = time.time() - max(1.0, float(max_age_hours)) * 3600.0
     removed = 0
@@ -389,8 +389,29 @@ def get_ffmpeg():
     raise RuntimeError("ffmpeg not found (install ffmpeg or the imageio-ffmpeg package)")
 
 
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE = {}      # (abs_path, mtime_ns, size) -> (dur, w, h)
+_PROBE_FPS_CACHE = {}  # (abs_path, mtime_ns, size) -> fps
+
+
+def _probe_stat_key(path):
+    try:
+        ap = os.path.abspath(path)
+        st = os.stat(ap)
+        return (ap, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def probe(path):
-    """Return (duration_s, width, height) for a video file."""
+    """Return (duration_s, width, height) for a video file (stat-cached)."""
+    skey = _probe_stat_key(path)
+    if skey is not None:
+        with _PROBE_LOCK:
+            hit = _PROBE_CACHE.get(skey)
+            if hit is not None:
+                return hit
+    result = None
     try:
         import av
         with av.open(path) as c:
@@ -405,7 +426,7 @@ def probe(path):
                     dur = float(s.duration * s.time_base)
             if not dur and c.duration:
                 dur = float(c.duration / av.time_base)
-        return dur, w, h
+        result = (dur, w, h)
     except Exception:
         # Fallback via ffmpeg stderr parsing
         ff = get_ffmpeg()
@@ -418,10 +439,23 @@ def probe(path):
         ms = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", err or "")
         if ms:
             w, h = int(ms.group(1)), int(ms.group(2))
-        return dur, w, h
+        result = (dur, w, h)
+    if skey is not None and result is not None and (result[0] > 0 or result[1] > 0):
+        with _PROBE_LOCK:
+            if len(_PROBE_CACHE) >= 64:
+                _PROBE_CACHE.pop(next(iter(_PROBE_CACHE)), None)
+            _PROBE_CACHE[skey] = result
+    return result
 
 
 def probe_fps(path):
+    skey = _probe_stat_key(path)
+    if skey is not None:
+        with _PROBE_LOCK:
+            hit = _PROBE_FPS_CACHE.get(skey)
+            if hit is not None:
+                return hit
+    out_fps = 30.0
     try:
         import av
         with av.open(path) as c:
@@ -429,10 +463,16 @@ def probe_fps(path):
                 if s.type == "video" and s.average_rate:
                     fps = float(s.average_rate)
                     if 1.0 <= fps <= 240.0:
-                        return fps
+                        out_fps = fps
+                        break
     except Exception:
         pass
-    return 30.0
+    if skey is not None:
+        with _PROBE_LOCK:
+            if len(_PROBE_FPS_CACHE) >= 64:
+                _PROBE_FPS_CACHE.pop(next(iter(_PROBE_FPS_CACHE)), None)
+            _PROBE_FPS_CACHE[skey] = out_fps
+    return out_fps
 
 
 def extract_thumbnail(video_path, timestamp_s, out_jpg, width=480, cancel_event=None):
@@ -589,13 +629,13 @@ def _parse_url_timestamp(raw_t):
     s = str(raw_t or "").strip().lower()
     if not s:
         return None
-    if s.isdigit():
-        return float(int(s))
-    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?", s)
+    if re.fullmatch(r"\d+(?:\.\d+)?s?", s):
+        return float(s.rstrip("s"))
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s?)?", s)
     if m and any(m.groups()):
         h = int(m.group(1) or 0)
         mi = int(m.group(2) or 0)
-        sec = int(m.group(3) or 0)
+        sec = float(m.group(3) or 0)
         return float(h * 3600 + mi * 60 + sec)
     if ":" in s:
         parts = s.split(":")

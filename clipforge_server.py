@@ -67,12 +67,18 @@ class StudioState:
         self.jobs = {}           # job_id -> dict
         self.animations = []     # recent AI Animator items (newest first)
         self.anim_refs = {}      # ref_id -> abs path
+        self.voice_preview_cache = {}  # hash_key -> (wav_path, dur, engine)
         self.project = None      # active project dict
         self.selected_video = None  # {"path", "name", "size", "duration", "width", "height", "token"}
         self.last_outdir = ""
         self.last_anim_outdir = ""
         self.next_manual_id = 1
         atexit.register(self.cleanup)
+
+    def active_heavy_jobs(self):
+        heavy = {"analyze", "export", "animate"}
+        with self.lock:
+            return sum(1 for j in self.jobs.values() if j.get("status") == "running" and j.get("kind") in heavy)
 
     def default_anim_outdir(self):
         if self.last_anim_outdir:
@@ -114,6 +120,7 @@ class StudioState:
             "prompt": rec.get("prompt", ""),
             "style": rec.get("style", "3d"),
             "model": rec.get("model", "forge-ultra"),
+            "engine_used": rec.get("engine_used", rec.get("model", "forge-ultra")),
             "aspect": rec.get("aspect", "9:16"),
             "resolution": rec.get("resolution", "1080p"),
             "width": rec.get("width", 0),
@@ -511,8 +518,8 @@ def make_handler(state: StudioState, studio_dir: str):
                 raise ValueError("Invalid Content-Length header")
             if length == 0:
                 return {}
-            if length > 50 * 1024 * 1024:
-                raise ValueError("Request body too large")
+            if length > 16 * 1024 * 1024:
+                raise ValueError("Request body too large (max 16 MB)")
             raw = self.rfile.read(length)
             if not raw.strip():
                 return {}
@@ -563,7 +570,9 @@ def make_handler(state: StudioState, studio_dir: str):
             if download_name:
                 safe_dl = eng.sanitize_filename(download_name, "clip")
                 self.send_header("Content-Disposition", f'attachment; filename="{safe_dl}"')
-            self.send_header("Cache-Control", "no-cache")
+                self.send_header("Cache-Control", "no-cache")
+            else:
+                self.send_header("Cache-Control", "private, max-age=300")
             self.end_headers()
 
             if length == 0:
@@ -895,8 +904,30 @@ def make_handler(state: StudioState, studio_dir: str):
                     if length <= 0 or length > 20 * 1024 * 1024:
                         return self._send_json({"error": "Logo must be between 1 B and 20 MB"}, 400)
                     dest = os.path.join(eng.get_config_dir(), f"brand_logo{ext}")
-                    with open(dest, "wb") as f:
-                        f.write(self.rfile.read(length))
+                    part = dest + ".part"
+                    try:
+                        with open(part, "wb") as f:
+                            rem = length
+                            while rem > 0:
+                                chunk = self.rfile.read(min(262144, rem))
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                rem -= len(chunk)
+                        if rem != 0:
+                            try:
+                                os.remove(part)
+                            except OSError:
+                                pass
+                            return self._send_json({"error": "Logo upload interrupted."}, 400)
+                        os.replace(part, dest)
+                    except BaseException:
+                        if os.path.isfile(part):
+                            try:
+                                os.remove(part)
+                            except OSError:
+                                pass
+                        raise
                     kit = eng.save_brand_kit({"logo_path": dest})
                     return self._send_json({"brand_kit": self._public_brand(kit)})
 
@@ -1075,22 +1106,48 @@ def make_handler(state: StudioState, studio_dir: str):
                         sample_txt = "Welcome to ClipForge AI Animation Studio. Every great story begins with a single spark."
                     rate = float(body.get("voice_speed") or 1.0)
                     pitch = int(round(float(body.get("voice_pitch") or 0)))
-                    wav_p = os.path.join(state.anim_voice_dir, f"preview_{secrets.token_hex(4)}.wav")
+                    vkey = hashlib.sha256(f"{voice_id}|{rate:.2f}|{pitch}|{sample_txt}".encode("utf-8")).hexdigest()[:20]
+                    with state.lock:
+                        cached_v = state.voice_preview_cache.get(vkey)
+                    if cached_v and os.path.isfile(cached_v[0]):
+                        tok = state.register_file(cached_v[0])
+                        return self._send_json({
+                            "url": f"/api/media/{tok}",
+                            "duration": round(cached_v[1], 2),
+                            "engine": cached_v[2],
+                            "cached": True,
+                        })
+                    wav_p = os.path.join(state.anim_voice_dir, f"preview_{vkey}.wav")
                     try:
                         _, dur, _, veng = anim.synthesize_voiceover(
                             sample_txt, voice_id, wav_p, rate=rate, pitch_hz=pitch,
                             logf=lambda _m: None,
                         )
+                        with state.lock:
+                            state.voice_preview_cache[vkey] = (wav_p, dur, veng)
+                            while len(state.voice_preview_cache) > 24:
+                                old_k = next(iter(state.voice_preview_cache))
+                                old_p, _, _ = state.voice_preview_cache.pop(old_k)
+                                if old_p != wav_p and os.path.isfile(old_p):
+                                    try:
+                                        os.remove(old_p)
+                                    except OSError:
+                                        pass
                         tok = state.register_file(wav_p)
                         return self._send_json({
                             "url": f"/api/media/{tok}",
                             "duration": round(dur, 2),
                             "engine": veng,
+                            "cached": False,
                         })
                     except Exception as e:
                         return self._send_json({"error": str(e), "fallback_browser_tts": True}, 400)
 
                 if path == "/api/animator/generate":
+                    if state.active_heavy_jobs() >= 2:
+                        return self._send_json({
+                            "error": "Two render/analysis jobs are already running. Wait a moment or cancel one first.",
+                        }, 429)
                     body = self._read_json()
                     # Resolve safe ref_id references into local file paths
                     with state.lock:
@@ -1553,6 +1610,7 @@ def start_studio(host="127.0.0.1", port=0, open_browser=True):
     class ReusableThreadingHTTPServer(ThreadingHTTPServer):
         allow_reuse_address = True
         daemon_threads = True
+        request_queue_size = 32
 
     server = ReusableThreadingHTTPServer((host, actual_port), handler_cls)
     browse_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
