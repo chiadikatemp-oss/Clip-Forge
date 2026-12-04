@@ -23,6 +23,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import clipforge_engine as eng
+import clipforge_animator as anim
 
 _DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout)
 _CAPS_LOCK = threading.Lock()
@@ -53,16 +54,84 @@ class StudioState:
         self.temp_root = tempfile.mkdtemp(prefix="clipforge_studio_")
         self.uploads_dir = os.path.join(self.temp_root, "uploads")
         self.yt_dir = os.path.join(self.temp_root, "youtube")
+        self.anim_dir = os.path.join(self.temp_root, "animations")
+        self.anim_refs_dir = os.path.join(self.temp_root, "anim_refs")
+        self.anim_voice_dir = os.path.join(self.temp_root, "anim_voice")
         os.makedirs(self.uploads_dir, exist_ok=True)
         os.makedirs(self.yt_dir, exist_ok=True)
+        os.makedirs(self.anim_dir, exist_ok=True)
+        os.makedirs(self.anim_refs_dir, exist_ok=True)
+        os.makedirs(self.anim_voice_dir, exist_ok=True)
         self.tokens = {}         # token -> abs file path
         self.path_to_token = {}  # abs file path -> token
         self.jobs = {}           # job_id -> dict
+        self.animations = []     # recent AI Animator items (newest first)
+        self.anim_refs = {}      # ref_id -> abs path
         self.project = None      # active project dict
         self.selected_video = None  # {"path", "name", "size", "duration", "width", "height", "token"}
         self.last_outdir = ""
+        self.last_anim_outdir = ""
         self.next_manual_id = 1
         atexit.register(self.cleanup)
+
+    def default_anim_outdir(self):
+        if self.last_anim_outdir:
+            return self.last_anim_outdir
+        home = os.path.expanduser("~")
+        for sub in ("Videos", "Downloads"):
+            d = os.path.join(home, sub)
+            if os.path.isdir(d):
+                return os.path.join(d, "ClipForge_Animations")
+        return self.anim_dir
+
+    def add_animation(self, rec):
+        with self.lock:
+            self.animations.insert(0, rec)
+            if len(self.animations) > 30:
+                self.animations = self.animations[:30]
+
+    def serialize_animation(self, rec):
+        files_out = {}
+        mp4_tok = ""
+        for k, fp in (rec.get("files") or {}).items():
+            if fp and os.path.isfile(fp):
+                tok = self.register_file(fp)
+                if k == "mp4":
+                    mp4_tok = tok
+                files_out[k] = {
+                    "name": os.path.basename(fp),
+                    "path": fp,
+                    "size": os.path.getsize(fp),
+                    "url": f"/api/download/{tok}",
+                }
+        thumb_url = ""
+        tp = rec.get("thumb_path") or ""
+        if tp and os.path.isfile(tp):
+            thumb_url = f"/api/media/{self.register_file(tp)}"
+        return {
+            "id": rec["id"],
+            "title": rec.get("title", "AI Animation"),
+            "prompt": rec.get("prompt", ""),
+            "style": rec.get("style", "3d"),
+            "model": rec.get("model", "forge-ultra"),
+            "aspect": rec.get("aspect", "9:16"),
+            "resolution": rec.get("resolution", "1080p"),
+            "width": rec.get("width", 0),
+            "height": rec.get("height", 0),
+            "fps": rec.get("fps", 24),
+            "duration": rec.get("duration", 0),
+            "camera": rec.get("camera", "auto"),
+            "voice": rec.get("voice", "none"),
+            "voice_engine": rec.get("voice_engine", "none"),
+            "soundtrack": rec.get("soundtrack", "none"),
+            "scene_count": rec.get("scene_count", 1),
+            "seed": rec.get("seed", 0),
+            "social_caption": rec.get("social_caption", ""),
+            "video_url": f"/api/media/{mp4_tok}" if mp4_tok else "",
+            "thumb_url": thumb_url,
+            "files": files_out,
+            "created_at": rec.get("created_at", 0),
+        }
 
     def cleanup(self):
         shutil.rmtree(self.temp_root, ignore_errors=True)
@@ -333,15 +402,21 @@ def _check_capabilities(refresh=False):
     caps = {
         "yt_dlp": False,
         "yt_dlp_ejs": False,
+        "twitch": False,
         "js_runtime": None,
         "js_runtimes": [],
         "native_dialog": False,
         "ffmpeg": False,
         "whisper": False,
+        "opencv": False,
+        "edge_tts": False,
+        "offline_sapi": sys.platform == "win32",
+        "animator_render": False,
     }
     try:
         __import__("yt_dlp")
         caps["yt_dlp"] = True
+        caps["twitch"] = True
     except Exception:
         pass
     try:
@@ -365,6 +440,18 @@ def _check_capabilities(refresh=False):
         caps["whisper"] = True
     except Exception:
         pass
+    try:
+        __import__("cv2")
+        __import__("numpy")
+        caps["opencv"] = True
+    except Exception:
+        pass
+    try:
+        __import__("edge_tts")
+        caps["edge_tts"] = True
+    except Exception:
+        pass
+    caps["animator_render"] = bool(caps["ffmpeg"] and caps["opencv"])
     caps["native_dialog"] = bool(
         sys.platform == "win32" or sys.platform == "darwin" or os.environ.get("DISPLAY")
     )
@@ -575,6 +662,38 @@ def make_handler(state: StudioState, studio_dir: str):
             if path == "/api/project":
                 return self._send_json({"project": state.serialize_project()})
 
+            if path == "/api/animator/meta":
+                with state.lock:
+                    hist = [state.serialize_animation(r) for r in state.animations]
+                return self._send_json({
+                    "styles": anim.ANIMATION_STYLES,
+                    "models": [
+                        {k: v for k, v in m.items() if not k.startswith("fal_")}
+                        for m in anim.ANIMATION_MODELS
+                    ],
+                    "aspects": [{"key": k, "label": v["label"]} for k, v in anim.ANIM_ASPECTS.items()],
+                    "resolutions": [{"key": k, "label": v["label"]} for k, v in anim.ANIM_RESOLUTIONS.items()],
+                    "fps_options": [12, 24, 30, 60],
+                    "cameras": [{"key": k, "label": l} for k, l in anim.CAMERA_MOTIONS],
+                    "transitions": [{"key": k, "label": l} for k, l in anim.SCENE_TRANSITIONS],
+                    "soundtracks": [{"key": k, "label": l} for k, l in anim.SOUNDTRACK_MODES],
+                    "voices": anim.NARRATOR_VOICES,
+                    "caption_styles": eng.CAPTION_STYLES,
+                    "presets": anim.COMMUNITY_PRESETS,
+                    "keys": anim.load_ai_keys(masked=True),
+                    "default_outdir": state.default_anim_outdir(),
+                    "history": hist,
+                    "capabilities": _check_capabilities(),
+                })
+
+            if path == "/api/animator/history":
+                with state.lock:
+                    hist = [state.serialize_animation(r) for r in state.animations]
+                return self._send_json({"history": hist})
+
+            if path == "/api/animator/keys":
+                return self._send_json({"keys": anim.load_ai_keys(masked=True)})
+
             if path.startswith("/api/jobs/"):
                 jid = path[len("/api/jobs/"):].strip("/")
                 with state.lock:
@@ -646,6 +765,7 @@ def make_handler(state: StudioState, studio_dir: str):
                 "name": str(display_name).strip() if display_name else os.path.basename(abs_p),
                 "filename": os.path.basename(abs_p),
                 "source_url": source_url or "",
+                "source_kind": eng.detect_link_source(source_url) if source_url else "file",
                 "size": os.path.getsize(abs_p),
                 "duration": round(dur, 3),
                 "width": w,
@@ -784,23 +904,27 @@ def make_handler(state: StudioState, studio_dir: str):
                     state.set_project(_build_demo_project())
                     return self._send_json({"project": state.serialize_project()})
 
-                if path == "/api/youtube/info":
+                if path in ("/api/youtube/info", "/api/import-url/info"):
                     body = self._read_json()
                     raw_url = str(body.get("url") or "").strip()
                     browser = str(body.get("cookies_from_browser") or "").strip().lower()
                     if browser not in eng.YOUTUBE_COOKIE_BROWSERS:
                         browser = ""
                     try:
-                        norm_url = eng.normalize_youtube_url(raw_url)
+                        norm_url = eng.normalize_video_url(raw_url)
                     except ValueError as ve:
                         return self._send_json({"error": str(ve)}, 400)
                     try:
-                        meta = eng.probe_youtube_url(norm_url, cookies_from_browser=browser or None)
+                        meta = eng.probe_video_url(norm_url, cookies_from_browser=browser or None)
+                        meta["source_kind"] = eng.detect_link_source(norm_url)
+                        tw = eng.extract_twitch_info(norm_url)
+                        if tw and tw.get("start_s") is not None:
+                            meta["start_hint"] = tw["start_s"]
                         return self._send_json({"info": meta})
                     except Exception as e:
                         return self._send_json({"error": str(e)}, 400)
 
-                if path == "/api/youtube":
+                if path in ("/api/youtube", "/api/import-url"):
                     body = self._read_json()
                     raw_url = str(body.get("url") or "").strip()
                     quality = str(body.get("quality") or "1080p").strip().lower()
@@ -809,27 +933,36 @@ def make_handler(state: StudioState, studio_dir: str):
                     browser = str(body.get("cookies_from_browser") or "").strip().lower()
                     if browser not in eng.YOUTUBE_COOKIE_BROWSERS:
                         browser = ""
+                    range_start = body.get("range_start")
+                    range_end = body.get("range_end")
                     try:
-                        norm_url = eng.normalize_youtube_url(raw_url)
+                        norm_url = eng.normalize_video_url(raw_url)
                     except ValueError as ve:
                         return self._send_json({"error": str(ve)}, 400)
 
-                    job = state.new_job("youtube", "Import from YouTube")
+                    src_kind = eng.detect_link_source(norm_url)
+                    src_label = "Twitch" if src_kind == "twitch" else ("YouTube" if src_kind == "youtube" else "Link")
+                    job = state.new_job(src_kind, f"Import from {src_label}")
 
                     def _run_yt():
                         try:
-                            state.job_progress(job, 4, "Fetching video info...")
-                            fp, title = eng.download_youtube_url(
+                            state.job_progress(job, 4, f"Fetching {src_label} info...")
+                            fp, title = eng.download_video_url(
                                 norm_url, state.yt_dir,
                                 logf=lambda m: state.job_log(job, m),
                                 progress_cb=lambda p, s: state.job_progress(job, p, s),
                                 cancel_event=job["cancel_event"],
                                 quality=quality,
                                 cookies_from_browser=browser or None,
+                                range_start=range_start,
+                                range_end=range_end,
                             )
                             info = self._set_selected_video(
                                 fp, display_name=title, source_url=norm_url,
                             )
+                            tw = eng.extract_twitch_info(norm_url)
+                            if tw and tw.get("start_s") is not None:
+                                info["start_hint"] = tw["start_s"]
                             with state.lock:
                                 job["status"] = "done"
                                 job["progress"] = 100
@@ -851,6 +984,183 @@ def make_handler(state: StudioState, studio_dir: str):
 
                     threading.Thread(target=_run_yt, daemon=True).start()
                     return self._send_json({"job": state.serialize_job(job)})
+
+                # --- AI Animation Studio endpoints ---
+                if path == "/api/animator/keys":
+                    body = self._read_json()
+                    return self._send_json({"keys": anim.save_ai_keys(body)})
+
+                if path == "/api/animator/enhance":
+                    body = self._read_json()
+                    prompt = str(body.get("prompt") or "")
+                    style = str(body.get("style") or "3d")
+                    camera = str(body.get("camera") or "auto")
+                    out_p = anim.enhance_animation_prompt(prompt, style=style, camera=camera)
+                    return self._send_json({"prompt": out_p})
+
+                if path == "/api/animator/script":
+                    body = self._read_json()
+                    prompt = str(body.get("prompt") or "")
+                    style = str(body.get("style") or "3d")
+                    duration = float(body.get("duration") or 8.0)
+                    return self._send_json({"narration": anim.auto_write_narration_script(prompt, style=style, duration=duration)})
+
+                if path == "/api/animator/upload-ref":
+                    raw_name = (qs.get("name") or ["ref.png"])[0]
+                    ext = os.path.splitext(raw_name)[1].lower() or ".png"
+                    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                        ext = ".png"
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length <= 0 or length > 25 * 1024 * 1024:
+                        return self._send_json({"error": "Reference image must be between 1 B and 25 MB"}, 400)
+                    rid = "ref_" + secrets.token_hex(4)
+                    dest = os.path.join(state.anim_refs_dir, f"{rid}{ext}")
+                    part = dest + ".part"
+                    with open(part, "wb") as f:
+                        rem = length
+                        while rem > 0:
+                            chunk = self.rfile.read(min(262144, rem))
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            rem -= len(chunk)
+                    if rem != 0:
+                        try:
+                            os.remove(part)
+                        except OSError:
+                            pass
+                        return self._send_json({"error": "Image upload interrupted."}, 400)
+                    os.replace(part, dest)
+                    with state.lock:
+                        state.anim_refs[rid] = dest
+                    tok = state.register_file(dest)
+                    return self._send_json({
+                        "ref_id": rid,
+                        "name": os.path.basename(raw_name),
+                        "path": dest,
+                        "url": f"/api/media/{tok}",
+                    })
+
+                if path == "/api/animator/pick-ref":
+                    chosen, avail = _native_pick_file(
+                        title="Choose reference image or logo",
+                        filetypes=[("Image files", "*.png *.jpg *.jpeg *.webp"), ("All files", "*.*")],
+                    )
+                    if not avail:
+                        return self._send_json({"available": False})
+                    if not chosen:
+                        return self._send_json({"available": True, "cancelled": True})
+                    ext = os.path.splitext(chosen)[1].lower() or ".png"
+                    rid = "ref_" + secrets.token_hex(4)
+                    dest = os.path.join(state.anim_refs_dir, f"{rid}{ext}")
+                    shutil.copy2(chosen, dest)
+                    with state.lock:
+                        state.anim_refs[rid] = dest
+                    tok = state.register_file(dest)
+                    return self._send_json({
+                        "available": True,
+                        "ref_id": rid,
+                        "name": os.path.basename(chosen),
+                        "path": dest,
+                        "url": f"/api/media/{tok}",
+                    })
+
+                if path == "/api/animator/voice-preview":
+                    body = self._read_json()
+                    voice_id = str(body.get("voice") or "en-US-AriaNeural").strip()
+                    if voice_id == "none":
+                        return self._send_json({"error": "Select a narrator voice first."}, 400)
+                    sample_txt = str(body.get("text") or "").strip()[:260]
+                    if not sample_txt:
+                        sample_txt = "Welcome to ClipForge AI Animation Studio. Every great story begins with a single spark."
+                    rate = float(body.get("voice_speed") or 1.0)
+                    pitch = int(round(float(body.get("voice_pitch") or 0)))
+                    wav_p = os.path.join(state.anim_voice_dir, f"preview_{secrets.token_hex(4)}.wav")
+                    try:
+                        _, dur, _, veng = anim.synthesize_voiceover(
+                            sample_txt, voice_id, wav_p, rate=rate, pitch_hz=pitch,
+                            logf=lambda _m: None,
+                        )
+                        tok = state.register_file(wav_p)
+                        return self._send_json({
+                            "url": f"/api/media/{tok}",
+                            "duration": round(dur, 2),
+                            "engine": veng,
+                        })
+                    except Exception as e:
+                        return self._send_json({"error": str(e), "fallback_browser_tts": True}, 400)
+
+                if path == "/api/animator/generate":
+                    body = self._read_json()
+                    # Resolve safe ref_id references into local file paths
+                    with state.lock:
+                        if body.get("ref_id") and body["ref_id"] in state.anim_refs:
+                            body["ref_image_path"] = state.anim_refs[body["ref_id"]]
+                        if isinstance(body.get("scenes"), list):
+                            for sc in body["scenes"]:
+                                if isinstance(sc, dict) and sc.get("ref_id") in state.anim_refs:
+                                    sc["ref_image_path"] = state.anim_refs[sc["ref_id"]]
+                    try:
+                        cfg_preview = anim.normalize_animation_request(body)
+                    except ValueError as ve:
+                        return self._send_json({"error": str(ve)}, 400)
+
+                    caps = _check_capabilities()
+                    if not caps.get("animator_render"):
+                        return self._send_json({
+                            "error": "Offline video rendering requires FFmpeg and OpenCV (bundled inside ClipForge.exe). Use Live Preview here to design your animation!",
+                            "preview_only": True,
+                        }, 400)
+
+                    outdir = str(body.get("outdir") or "").strip() or state.default_anim_outdir()
+                    state.last_anim_outdir = outdir
+                    kit = eng.load_brand_kit()
+                    job = state.new_job("animate", f"Animate: {cfg_preview['title'][:36]}")
+
+                    def _run_anim():
+                        try:
+                            state.job_progress(job, 6, f"Preparing {cfg_preview['style'].upper()} animation...")
+                            rec = anim.generate_animation_video(
+                                body, outdir, brand_kit=kit,
+                                logf=lambda m: state.job_log(job, m),
+                                progress_cb=lambda p, s: state.job_progress(job, p, s),
+                                cancel_event=job["cancel_event"],
+                            )
+                            state.add_animation(rec)
+                            ser = state.serialize_animation(rec)
+                            with state.lock:
+                                job["status"] = "done"
+                                job["progress"] = 100
+                                job["stage"] = f"Rendered {ser['width']}x{ser['height']} @ {ser['fps']} fps"
+                                job["result"] = {"animation": ser, "outdir": outdir}
+                                job["finished_at"] = time.time()
+                        except InterruptedError:
+                            with state.lock:
+                                job["status"] = "cancelled"
+                                job["stage"] = "Render cancelled"
+                                job["finished_at"] = time.time()
+                        except Exception as e:
+                            with state.lock:
+                                job["status"] = "error"
+                                job["error"] = str(e)
+                                job["stage"] = "Animation render failed"
+                                job["finished_at"] = time.time()
+                            state.job_log(job, f"ERROR: {e}")
+
+                    threading.Thread(target=_run_anim, daemon=True).start()
+                    return self._send_json({"job": state.serialize_job(job)})
+
+                if path.startswith("/api/animator/") and path.endswith("/send-to-clipper"):
+                    aid = path[len("/api/animator/"):-len("/send-to-clipper")].strip("/")
+                    with state.lock:
+                        rec = next((r for r in state.animations if r["id"] == aid), None)
+                    if not rec:
+                        return self._send_json({"error": "Animation not found"}, 404)
+                    mp4 = (rec.get("files") or {}).get("mp4") or ""
+                    if not mp4 or not os.path.isfile(mp4):
+                        return self._send_json({"error": "Animation MP4 file missing"}, 404)
+                    info = self._set_selected_video(mp4, display_name=f"{rec.get('title', 'Animation')}.mp4")
+                    return self._send_json({"video": info})
 
                 if path == "/api/analyze":
                     body = self._read_json()
@@ -1190,6 +1500,12 @@ def make_handler(state: StudioState, studio_dir: str):
                     for idx, c in enumerate(proj["clips"], 1):
                         c["rank"] = idx
                 return self._send_json({"ok": True, "project": state.serialize_project()})
+            if path.startswith("/api/animator/"):
+                aid = path[len("/api/animator/"):].strip("/")
+                with state.lock:
+                    state.animations = [r for r in state.animations if r["id"] != aid]
+                    hist = [state.serialize_animation(r) for r in state.animations]
+                return self._send_json({"ok": True, "history": hist})
             return self._send_json({"error": "Not found"}, 404)
 
     return Handler

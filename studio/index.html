@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ClipForge Studio — Free Offline AI Clipper</title>
+  <title>ClipForge Studio — Free Offline AI Clipper &amp; Animator</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -23,7 +23,17 @@
           <span class="brand-name">ClipForge</span>
           <span class="badge-local">LOCAL</span>
         </button>
-        <span class="topbar-tagline hidden-editor">100% offline · 0 bytes uploaded</span>
+        <nav class="studio-mode-nav" aria-label="Studio sections">
+          <button id="btn-mode-clipper" type="button" class="mode-tab active">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><line x1="20" y1="4" x2="8" y2="16"/><line x1="14" y1="14" x2="20" y2="20"/></svg>
+            Clipper
+          </button>
+          <button id="btn-mode-animator" type="button" class="mode-tab">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
+            AI Animator
+            <span class="mode-badge-ultra">ULTRA</span>
+          </button>
+        </nav>
       </div>
 
       <div id="topbar-project" class="topbar-center hidden">
@@ -94,21 +104,25 @@
             </div>
           </div>
 
-          <!-- YouTube / URL import -->
-          <div class="or-divider"><span>or paste a YouTube link</span></div>
+          <!-- YouTube / Twitch / URL import -->
+          <div class="or-divider"><span>or paste a YouTube or Twitch link</span></div>
           <div class="yt-box">
             <div class="url-row">
               <div class="url-input-wrap">
-                <svg class="yt-icon" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+                <svg id="yt-icon-yt" class="yt-icon" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
                   <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/>
                 </svg>
-                <input id="yt-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" class="input yt-input" placeholder="https://youtube.com/watch?v=...  or  youtu.be/...  or  /shorts/...">
+                <svg id="yt-icon-tw" class="yt-icon tw-icon hidden" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                  <path d="M4.2 2L2 5.6v14.8h5V23l3.1-2.6h4.2L22 13V2H4.2zm15.8 10.2l-3.3 3.3h-4.6l-2.9 2.4v-2.4H5.8V4h14.2v8.2zM16 7.2h-1.8v4.6H16V7.2zm-4.5 0H9.7v4.6h1.8V7.2z"/>
+                </svg>
+                <input id="yt-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" class="input yt-input" placeholder="youtube.com/watch?v=...  or  twitch.tv/videos/...  or  clips.twitch.tv/...">
+                <span id="link-source-pill" class="link-src-pill hidden">YouTube</span>
               </div>
               <button id="btn-yt-import" type="button" class="btn btn-secondary">Import link</button>
               <button id="btn-yt-cancel" type="button" class="btn btn-ghost hidden">Cancel</button>
             </div>
             <div class="yt-subrow">
-              <span class="muted tiny-txt">Supports watch, youtu.be, Shorts &amp; VOD links (press Enter or click Import)</span>
+              <span class="muted tiny-txt">Supports YouTube (watch, youtu.be, Shorts) &amp; Twitch (VODs, Clips, Collections, ?t= timestamps)</span>
               <details id="yt-opts-details" class="yt-opts-details">
                 <summary class="yt-opts-summary">Import options</summary>
                 <div class="yt-opts-panel">
@@ -122,7 +136,7 @@
                     </select>
                   </label>
                   <label class="yt-opt-field">
-                    <span class="muted tiny-txt">Browser cookies <span class="muted">(if bot-checked / age-gated)</span></span>
+                    <span class="muted tiny-txt">Browser cookies <span class="muted">(sub-only VODs / bot check)</span></span>
                     <select id="yt-cookies" class="select select-xs">
                       <option value="" selected>None (public video)</option>
                       <option value="chrome">Chrome</option>
@@ -130,6 +144,14 @@
                       <option value="firefox">Firefox</option>
                       <option value="brave">Brave</option>
                     </select>
+                  </label>
+                  <label class="yt-opt-field">
+                    <span class="muted tiny-txt">VOD range from <span class="muted">(optional)</span></span>
+                    <input id="yt-range-start" type="text" class="input input-xs" placeholder="e.g. 12:00 or 1:05:00" autocomplete="off">
+                  </label>
+                  <label class="yt-opt-field">
+                    <span class="muted tiny-txt">VOD range to <span class="muted">(optional)</span></span>
+                    <input id="yt-range-end" type="text" class="input input-xs" placeholder="e.g. 25:00" autocomplete="off">
                   </label>
                 </div>
               </details>
@@ -792,6 +814,315 @@
         </div>
       </aside>
     </main>
+
+    <!-- VIEW 4: AI ANIMATION STUDIO (Higgsfield-inspired Ultra section) -->
+    <main id="view-animator" class="view-animator hidden">
+      <div class="anim-hero-bar">
+        <div class="anim-hero-left">
+          <div class="eyebrow-pill anim-eyebrow">
+            <span class="dot-live"></span>
+            AI Animation Generator · 10 Styles · Neural Voiceovers · Up to 4K 60fps
+          </div>
+          <h1 class="anim-title">Create <span class="text-gradient">stunning animations</span> with AI</h1>
+          <p class="anim-sub">Turn prompts, images, logos, or multi-scene storyboards into stylized 2D, 3D, anime, cartoon, claymation, or pixel videos with expressive narrators, lip-sync &amp; soundtracks.</p>
+        </div>
+        <div class="anim-hero-actions">
+          <button id="btn-anim-keys" type="button" class="btn btn-secondary btn-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            API Keys (BYOK)
+          </button>
+          <button id="btn-anim-back-clipper" type="button" class="btn btn-ghost btn-sm">&larr; Video Clipper</button>
+        </div>
+      </div>
+
+      <!-- One-Click Starter Showcase Presets -->
+      <section class="anim-presets-strip">
+        <div class="anim-strip-head">
+          <span class="group-label">Starter ideas · click to recreate</span>
+          <span id="anim-cap-badge" class="muted tiny-txt">Local Ultra engine ready</span>
+        </div>
+        <div id="anim-presets-grid" class="anim-presets-grid"></div>
+      </section>
+
+      <!-- Main Split Studio -->
+      <div class="anim-workspace">
+        <!-- LEFT COLUMN: Controls -->
+        <div class="anim-controls">
+          <!-- Model Selector -->
+          <div class="anim-card">
+            <div class="anim-card-head">
+              <span class="group-label">1. Video Engine / Model</span>
+              <span id="anim-model-badge" class="badge-local">FREE · OFFLINE</span>
+            </div>
+            <select id="anim-model" class="select"></select>
+            <p id="anim-model-desc" class="muted tiny-txt anim-mt-6"></p>
+          </div>
+
+          <!-- Animation Style Cards -->
+          <div class="anim-card">
+            <div class="anim-card-head">
+              <span class="group-label">2. Animation Style</span>
+              <span id="anim-style-label" class="muted tiny-txt">3D CGI Cinema</span>
+            </div>
+            <div id="anim-styles-grid" class="anim-styles-grid"></div>
+          </div>
+
+          <!-- Prompt / Multi-Scene Storyboard -->
+          <div class="anim-card">
+            <div class="anim-card-head">
+              <div class="anim-seg-tabs">
+                <button id="btn-tab-single" type="button" class="mini-pill active">Single Scene</button>
+                <button id="btn-tab-storyboard" type="button" class="mini-pill">Multi-Scene Storyboard</button>
+              </div>
+              <div class="anim-inline-actions">
+                <button id="btn-anim-enhance" type="button" class="link-btn">Enhance prompt</button>
+                <span class="muted tiny-txt">·</span>
+                <button id="btn-anim-autoscript" type="button" class="link-btn">Auto-write script</button>
+              </div>
+            </div>
+
+            <div id="anim-single-panel">
+              <label class="field">
+                <span class="field-label">Describe your scene, character &amp; motion</span>
+                <textarea id="anim-prompt" class="textarea anim-ta" rows="3" placeholder="A cute 3D animated hedgehog in a straw hat watering a big pink flower bud in a sunny garden. Sparkly pollen floats through warm golden sun rays..."></textarea>
+              </label>
+
+              <!-- Reference Image / Logo Upload -->
+              <div class="anim-ref-row">
+                <input id="anim-ref-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+                <div id="anim-ref-empty" class="anim-ref-drop" role="button" tabindex="0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                  <span><strong>Optional start frame / logo</strong> (Image-to-Video or Logo Ident)</span>
+                  <button id="btn-anim-upload-ref" type="button" class="btn btn-secondary btn-xs">Upload</button>
+                </div>
+                <div id="anim-ref-loaded" class="anim-ref-loaded hidden">
+                  <img id="anim-ref-thumb" src="" alt="Reference frame preview">
+                  <div class="anim-ref-info">
+                    <div id="anim-ref-name" class="tiny-txt">frame.png</div>
+                    <div class="muted tiny-txt">Stylized with selected animation look &amp; camera move</div>
+                  </div>
+                  <button id="btn-anim-clear-ref" type="button" class="btn btn-ghost btn-xs">Remove</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="anim-storyboard-panel" class="hidden">
+              <div id="anim-scenes-list" class="anim-scenes-list"></div>
+              <button id="btn-anim-add-scene" type="button" class="btn btn-secondary btn-sm btn-block anim-mt-8">+ Add scene to storyboard</button>
+            </div>
+          </div>
+
+          <!-- Voiceover Narrator & Native Audio -->
+          <div class="anim-card">
+            <div class="anim-card-head">
+              <span class="group-label">3. Voiceover Narrator &amp; Soundtrack</span>
+              <span id="anim-voice-est" class="muted tiny-txt">~0s speech</span>
+            </div>
+            <div class="anim-voice-row">
+              <select id="anim-voice" class="select"></select>
+              <button id="btn-anim-preview-voice" type="button" class="btn btn-secondary btn-sm" title="Listen to this narrator voice">Preview</button>
+            </div>
+            <audio id="anim-voice-audio" class="hidden"></audio>
+            <label class="field anim-mt-8">
+              <span class="field-label">Narration script <span class="muted">(synced to captions &amp; character lip-sync)</span></span>
+              <textarea id="anim-narration" class="textarea" rows="2" placeholder="Every big bloom starts with one tiny act of patience..."></textarea>
+            </label>
+            <div class="anim-grid-2 anim-mt-8">
+              <label class="field">
+                <div class="slider-head">
+                  <span class="muted tiny-txt">Voice speed</span>
+                  <span id="lbl-voice-speed" class="tiny-txt">1.00x</span>
+                </div>
+                <input id="anim-voice-speed" type="range" min="0.7" max="1.5" step="0.05" value="1.0" class="range">
+              </label>
+              <label class="field">
+                <div class="slider-head">
+                  <span class="muted tiny-txt">Voice pitch</span>
+                  <span id="lbl-voice-pitch" class="tiny-txt">0 Hz</span>
+                </div>
+                <input id="anim-voice-pitch" type="range" min="-12" max="12" step="1" value="0" class="range">
+              </label>
+            </div>
+            <div class="anim-grid-2 anim-mt-8">
+              <label class="field">
+                <span class="muted tiny-txt">Soundtrack / native ambience</span>
+                <select id="anim-soundtrack" class="select select-xs"></select>
+              </label>
+              <label class="field">
+                <span class="muted tiny-txt">Burned-in captions</span>
+                <select id="anim-caption-style" class="select select-xs"></select>
+              </label>
+            </div>
+            <div class="anim-toggles anim-mt-8">
+              <label class="chk-inline"><input id="anim-lipsync" type="checkbox" checked> Audio lip-sync</label>
+              <label class="chk-inline"><input id="anim-autofit" type="checkbox" checked> Auto-fit duration to voice</label>
+              <label class="chk-inline"><input id="anim-brand-logo" type="checkbox"> Brand Kit watermark</label>
+            </div>
+          </div>
+
+          <!-- Ultra Cinema Controls -->
+          <div class="anim-card">
+            <div class="anim-card-head">
+              <span class="group-label">4. Camera, Aspect &amp; Ultra Upscale</span>
+              <span id="anim-dim-label" class="muted tiny-txt">1080 × 1920 · 24 fps</span>
+            </div>
+            <div class="field">
+              <span class="muted tiny-txt">Aspect ratio</span>
+              <div id="anim-aspect-pills" class="pill-row anim-mt-4"></div>
+            </div>
+            <div class="anim-grid-2 anim-mt-10">
+              <label class="field">
+                <span class="muted tiny-txt">Directed camera move</span>
+                <select id="anim-camera" class="select select-xs"></select>
+              </label>
+              <label class="field">
+                <div class="slider-head">
+                  <span class="muted tiny-txt">Motion intensity</span>
+                  <span id="lbl-anim-motion" class="tiny-txt">60%</span>
+                </div>
+                <input id="anim-motion" type="range" min="0" max="100" step="5" value="60" class="range">
+              </label>
+            </div>
+            <div class="field anim-mt-10">
+              <div class="slider-head">
+                <span class="muted tiny-txt">Clip duration (single scene)</span>
+                <span id="lbl-anim-dur" class="tiny-txt">8s</span>
+              </div>
+              <div class="anim-dur-row">
+                <input id="anim-duration" type="range" min="4" max="30" step="1" value="8" class="range">
+                <div class="anim-dur-chips">
+                  <button type="button" class="mini-pill" data-dur="5">5s</button>
+                  <button type="button" class="mini-pill active" data-dur="8">8s</button>
+                  <button type="button" class="mini-pill" data-dur="12">12s</button>
+                  <button type="button" class="mini-pill" data-dur="15">15s</button>
+                  <button type="button" class="mini-pill" data-dur="30">30s</button>
+                </div>
+              </div>
+            </div>
+            <div class="anim-grid-3 anim-mt-10">
+              <label class="field">
+                <span class="muted tiny-txt">Quality / Upscale</span>
+                <select id="anim-resolution" class="select select-xs"></select>
+              </label>
+              <label class="field">
+                <span class="muted tiny-txt">FPS Boost</span>
+                <select id="anim-fps" class="select select-xs">
+                  <option value="12">12 fps (Stop-Mo)</option>
+                  <option value="24" selected>24 fps (Cinema)</option>
+                  <option value="30">30 fps (Smooth)</option>
+                  <option value="60">60 fps (Ultra Boost)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="muted tiny-txt">Character seed</span>
+                <div class="seed-wrap">
+                  <input id="anim-seed" type="number" class="input input-xs" value="428190" min="1" max="99999999">
+                  <button id="btn-anim-rand-seed" type="button" class="btn btn-ghost btn-xs" title="Randomize seed">&#8635;</button>
+                </div>
+              </label>
+            </div>
+            <div class="field anim-mt-10">
+              <span class="muted tiny-txt">Save folder</span>
+              <div class="url-row">
+                <input id="anim-outdir" type="text" class="input input-xs" placeholder="Videos/ClipForge_Animations">
+                <button id="btn-anim-browse-out" type="button" class="btn btn-secondary btn-xs">Browse</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="anim-generate-bar">
+            <button id="btn-anim-generate" type="button" class="btn btn-primary btn-lg btn-block">
+              Generate Animation Video
+            </button>
+            <button id="btn-anim-cancel" type="button" class="btn btn-ghost btn-sm hidden">Cancel render</button>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Sticky Live Preview Stage & Output -->
+        <div class="anim-stage-col">
+          <div class="anim-stage-card">
+            <div class="anim-stage-head">
+              <div class="anim-seg-tabs">
+                <button id="btn-stage-live" type="button" class="mini-pill active">Live Preview</button>
+                <button id="btn-stage-result" type="button" class="mini-pill hidden">Rendered MP4</button>
+              </div>
+              <div class="anim-inline-actions">
+                <button id="btn-anim-play-preview" type="button" class="btn btn-secondary btn-xs">Pause</button>
+                <span id="anim-stage-badge" class="muted tiny-txt">9:16 · 3D CGI</span>
+              </div>
+            </div>
+
+            <div class="anim-canvas-shell" id="anim-canvas-shell">
+              <canvas id="anim-preview-canvas" width="360" height="640"></canvas>
+              <video id="anim-result-video" class="hidden" controls playsinline loop></video>
+              <div id="anim-stage-caption" class="anim-stage-caption hidden"></div>
+            </div>
+
+            <!-- Render progress -->
+            <div id="anim-progress-box" class="anim-progress-box hidden">
+              <div class="prog-bar-meta">
+                <span id="anim-prog-stage">Starting render...</span>
+                <span id="anim-prog-pct">0%</span>
+              </div>
+              <div class="progress-track"><div id="anim-prog-fill" class="progress-fill" style="width:0%"></div></div>
+              <pre id="anim-prog-log" class="anim-log-box hidden"></pre>
+            </div>
+
+            <!-- Finished render actions -->
+            <div id="anim-result-actions" class="anim-result-actions hidden">
+              <div class="anim-res-meta" id="anim-res-meta"></div>
+              <div class="anim-res-btns" id="anim-res-btns"></div>
+              <div class="anim-res-caption-box">
+                <div class="slider-head">
+                  <span class="group-label">Viral post caption &amp; hashtags</span>
+                  <button id="btn-anim-copy-cap" type="button" class="link-btn">Copy</button>
+                </div>
+                <textarea id="anim-res-caption" class="textarea" rows="3" readonly></textarea>
+              </div>
+            </div>
+          </div>
+
+          <!-- History Gallery -->
+          <div class="anim-card anim-history-card">
+            <div class="anim-card-head">
+              <span class="group-label">Recent Generations</span>
+              <span id="anim-hist-count" class="muted tiny-txt">0 clips</span>
+            </div>
+            <div id="anim-history-list" class="anim-history-list">
+              <div class="muted tiny-txt anim-empty-hist">Your generated animations will appear here — ready to download or send straight into ClipForge Clipper.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Optional BYOK API Keys Modal -->
+    <div id="modal-ai-keys" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-keys-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="modal-keys-title">Optional Cloud AI Video Keys (BYOK)</h3>
+          <button id="btn-close-keys" type="button" class="btn btn-ghost btn-xs">&times;</button>
+        </div>
+        <p class="muted tiny-txt">
+          <strong>ClipForge Ultra (Local)</strong> is 100% free &amp; offline with no key required.
+          Add your own API keys below only if you want to generate directly with cloud models (Kling 3.0, Seedance 2.5, Veo 3.1, Wan 2.7, Minimax, or OpenAI keyframes). Keys are saved only on your computer.
+        </p>
+        <label class="field anim-mt-10">
+          <span class="field-label">fal.ai API Key <span id="lbl-key-fal" class="muted tiny-txt"></span></span>
+          <input id="inp-key-fal" type="password" class="input" placeholder="Paste fal.ai key (leave blank to keep unchanged)" autocomplete="off">
+        </label>
+        <label class="field anim-mt-10">
+          <span class="field-label">OpenAI API Key <span id="lbl-key-openai" class="muted tiny-txt"></span></span>
+          <input id="inp-key-openai" type="password" class="input" placeholder="sk-... (optional, for AI keyframes)" autocomplete="off">
+        </label>
+        <div class="modal-actions">
+          <button id="btn-clear-keys" type="button" class="btn btn-ghost btn-sm danger-txt">Clear saved keys</button>
+          <div style="flex:1"></div>
+          <button id="btn-cancel-keys" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+          <button id="btn-save-keys" type="button" class="btn btn-primary btn-sm">Save locally</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Brand Kit Quick Modal (from Home screen) -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

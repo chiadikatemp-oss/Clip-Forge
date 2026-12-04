@@ -505,9 +505,14 @@ _YT_HOSTS = frozenset({
     "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
     "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com",
 })
+_TWITCH_HOSTS = frozenset({
+    "twitch.tv", "www.twitch.tv", "m.twitch.tv", "clips.twitch.tv", "go.twitch.tv",
+})
 _YT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{11}$")
+_TWITCH_VOD_RE = re.compile(r"^\d{6,16}$")
+_TWITCH_CLIP_RE = re.compile(r"^[a-zA-Z0-9_-]{4,120}$")
 _BARE_HOST_RE = re.compile(
-    r"^(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:/|\?|$)",
+    r"^(?:www\.|m\.|music\.|clips\.|go\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com|twitch\.tv)(?:/|\?|$)",
     re.I,
 )
 
@@ -579,14 +584,135 @@ def extract_youtube_id(url):
     return None
 
 
-def normalize_youtube_url(url):
-    """Validate and normalize a YouTube (or public http(s) video) URL."""
+def _parse_url_timestamp(raw_t):
+    """Parse YouTube/Twitch query timestamp like '1h2m3s', '90s', '01:15:30', or '125' into seconds."""
+    s = str(raw_t or "").strip().lower()
+    if not s:
+        return None
+    if s.isdigit():
+        return float(int(s))
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?", s)
+    if m and any(m.groups()):
+        h = int(m.group(1) or 0)
+        mi = int(m.group(2) or 0)
+        sec = int(m.group(3) or 0)
+        return float(h * 3600 + mi * 60 + sec)
+    if ":" in s:
+        parts = s.split(":")
+        if all(p.replace(".", "", 1).isdigit() for p in parts):
+            val = 0.0
+            for p in parts:
+                val = val * 60.0 + float(p)
+            return val
+    return None
+
+
+def extract_twitch_info(url):
+    """Parse a Twitch VOD, clip, highlight, collection, or channel link.
+
+    Returns dict {kind: 'vod'|'clip'|'collection'|'channel', id, channel, start_s, canonical_url}
+    or None if not a Twitch link.
+    """
     s = str(url or "").strip().strip("\"'<>")
     if not s:
-        raise ValueError("Please paste a YouTube URL first.")
+        return None
+    if _BARE_HOST_RE.match(s):
+        s = "https://" + s
+    try:
+        p = urllib.parse.urlparse(s)
+    except Exception:
+        return None
+    host = (p.hostname or "").lower()
+    if host not in _TWITCH_HOSTS:
+        return None
+    qs = urllib.parse.parse_qs(p.query)
+    start_s = _parse_url_timestamp((qs.get("t") or [None])[0])
+    parts = [x for x in (p.path or "").strip("/").split("/") if x]
+
+    # clips.twitch.tv/<slug>  or clips.twitch.tv/embed?clip=<slug>
+    if host == "clips.twitch.tv":
+        slug = (qs.get("clip") or [None])[0] if (parts and parts[0].lower() == "embed") else (parts[0] if parts else None)
+        if slug and _TWITCH_CLIP_RE.match(slug):
+            return {
+                "kind": "clip",
+                "id": slug,
+                "channel": "",
+                "start_s": None,
+                "canonical_url": f"https://clips.twitch.tv/{slug}",
+            }
+        return None
+
+    # twitch.tv/videos/<id>  or twitch.tv/<channel>/v/<id> or twitch.tv/<channel>/video/<id>
+    if len(parts) >= 2 and parts[0].lower() == "videos" and _TWITCH_VOD_RE.match(parts[1]):
+        vid = parts[1]
+        return {
+            "kind": "vod",
+            "id": vid,
+            "channel": "",
+            "start_s": start_s,
+            "canonical_url": f"https://www.twitch.tv/videos/{vid}",
+        }
+    if len(parts) >= 3 and parts[1].lower() in ("v", "video") and _TWITCH_VOD_RE.match(parts[2]):
+        return {
+            "kind": "vod",
+            "id": parts[2],
+            "channel": parts[0],
+            "start_s": start_s,
+            "canonical_url": f"https://www.twitch.tv/videos/{parts[2]}",
+        }
+    # twitch.tv/<channel>/clip/<slug>
+    if len(parts) >= 3 and parts[1].lower() == "clip" and _TWITCH_CLIP_RE.match(parts[2]):
+        return {
+            "kind": "clip",
+            "id": parts[2],
+            "channel": parts[0],
+            "start_s": None,
+            "canonical_url": f"https://www.twitch.tv/{parts[0]}/clip/{parts[2]}",
+        }
+    # twitch.tv/collections/<id>
+    if len(parts) >= 2 and parts[0].lower() == "collections":
+        return {
+            "kind": "collection",
+            "id": parts[1],
+            "channel": "",
+            "start_s": start_s,
+            "canonical_url": f"https://www.twitch.tv/collections/{parts[1]}",
+        }
+    # twitch.tv/<channel>
+    if len(parts) == 1 and re.fullmatch(r"[a-zA-Z0-9_]{2,40}", parts[0]):
+        return {
+            "kind": "channel",
+            "id": parts[0].lower(),
+            "channel": parts[0],
+            "start_s": None,
+            "canonical_url": f"https://www.twitch.tv/{parts[0]}",
+        }
+    return None
+
+
+def detect_link_source(url):
+    """Return 'youtube', 'twitch', or 'url' for a video link."""
+    s = str(url or "").strip().strip("\"'<>")
+    if _BARE_HOST_RE.match(s):
+        s = "https://" + s
+    try:
+        host = (urllib.parse.urlparse(s).hostname or "").lower()
+    except Exception:
+        return "url"
+    if host in _YT_HOSTS:
+        return "youtube"
+    if host in _TWITCH_HOSTS:
+        return "twitch"
+    return "url"
+
+
+def normalize_video_url(url):
+    """Validate and normalize a YouTube, Twitch (VOD/clip), or public http(s) video URL."""
+    s = str(url or "").strip().strip("\"'<>")
+    if not s:
+        raise ValueError("Please paste a YouTube or Twitch URL first.")
     if re.search(r"[\r\n\t]", s):
         raise ValueError("Please paste a single video link (no line breaks).")
-    # Reject explicitly disallowed schemes before auto-prepending https://
     m_scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", s)
     if m_scheme and m_scheme.group(1).lower() not in ("http", "https"):
         raise ValueError("Only http:// and https:// video links are supported.")
@@ -595,19 +721,32 @@ def normalize_youtube_url(url):
             s = "https://" + s
         else:
             raise ValueError(
-                "Please paste a valid YouTube link (e.g. https://youtube.com/watch?v=... or https://youtu.be/...)."
+                "Please paste a valid YouTube or Twitch link (e.g. youtube.com/watch?v=..., "
+                "youtu.be/..., twitch.tv/videos/..., or clips.twitch.tv/...)."
             )
     parsed = urllib.parse.urlparse(s)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise ValueError("Please paste a valid http(s) YouTube URL.")
+        raise ValueError("Please paste a valid http(s) YouTube or Twitch URL.")
     host = (parsed.hostname or "").lower()
     if "." not in host:
-        raise ValueError("Please paste a valid YouTube URL with a full domain name.")
-    # Canonicalize standard YouTube video links cleanly (strips noisy tracking/playlist params)
+        raise ValueError("Please paste a valid video URL with a full domain name.")
+    # Canonicalize YouTube video links cleanly
     vid = extract_youtube_id(s)
     if vid and host in _YT_HOSTS:
         return f"https://www.youtube.com/watch?v={vid}"
+    # Canonicalize Twitch VOD / clip links cleanly
+    tw = extract_twitch_info(s)
+    if tw and host in _TWITCH_HOSTS:
+        if tw["kind"] == "channel":
+            raise ValueError(
+                f"That looks like a Twitch channel link ({tw['channel']}). "
+                "Paste a Twitch VOD (twitch.tv/videos/123456789) or Clip (clips.twitch.tv/...) link to import."
+            )
+        return tw["canonical_url"]
     return s
+
+
+normalize_youtube_url = normalize_video_url
 
 
 def find_js_runtimes():
@@ -712,14 +851,28 @@ def _format_ytdlp_error(raw_err, has_cookies=False, has_js=True):
             "This YouTube video is age-restricted. Open 'Import options' below and select "
             "a browser under Cookies where you are signed into YouTube."
         )
+    if "only available to subscribers" in low or "sub-only" in low or "vod is subscriber-only" in low:
+        if not has_cookies:
+            return (
+                "This Twitch VOD is subscriber-only. Open 'Import options' below and choose a browser "
+                "under Cookies (e.g. Chrome, Edge, or Firefox) where you are signed into Twitch and subscribed."
+            )
+        return (
+            "This Twitch VOD is subscriber-only and your browser cookies did not grant access. "
+            "Verify your Twitch subscription in that browser (close Chromium browsers first if locked on Windows)."
+        )
+    if "twitch" in low and ("is offline" in low or "channel is offline" in low):
+        return "This Twitch channel is offline. Paste a specific VOD (twitch.tv/videos/...) or Clip link instead."
+    if "twitch" in low and ("404" in low or "does not exist" in low or "no video found" in low):
+        return "This Twitch VOD or clip could not be found (it may have expired or been deleted)."
     if "private video" in low:
-        return "This video is set to Private on YouTube and cannot be imported unless you select signed-in browser cookies."
+        return "This video is set to Private and cannot be imported unless you select signed-in browser cookies."
     if "video unavailable" in low or "has been removed" in low or "account associated" in low:
-        return "This YouTube video is unavailable or has been removed."
+        return "This video is unavailable or has been removed."
     if "members-only" in low or "join this channel" in low:
-        return "This is a members-only YouTube video."
+        return "This is a members-only video."
     if "live event will begin" in low or "premieres in" in low:
-        return "This YouTube premiere/live event has not started yet."
+        return "This premiere/live event has not started yet."
     if "could not copy chrome cookie database" in low or "permission denied" in low and "cookie" in low:
         return (
             "Could not read browser cookies because the browser is locking its cookie database. "
@@ -736,7 +889,7 @@ def _format_ytdlp_error(raw_err, has_cookies=False, has_js=True):
             "Use the official ClipForge.exe build (bundles QuickJS) or install Deno/Node."
         )
     if "getaddrinfo failed" in low or "name or service not known" in low or "failed to resolve" in low or "timed out" in low:
-        return "Could not reach YouTube (network offline, blocked, or timed out). Check your internet connection and retry."
+        return "Could not reach the video server (network offline, blocked, or timed out). Check your internet connection and retry."
     if len(msg) > 260:
         msg = msg[:257].rstrip() + "..."
     return msg or "Could not download video from this link."
@@ -745,6 +898,11 @@ def _format_ytdlp_error(raw_err, has_cookies=False, has_js=True):
 def _is_non_retryable_yt_error(raw_err):
     low = _strip_ansi(raw_err).lower()
     return any(tok in low for tok in (
+        "only available to subscribers",
+        "vod is subscriber-only",
+        "channel is offline",
+        "is offline",
+        "does not exist",
         "private video",
         "video unavailable",
         "has been removed",
@@ -912,14 +1070,16 @@ def _remux_to_mp4(src_path, ff, logf=print, cancel_event=None):
 
 
 def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_event=None,
-                         quality="1080p", cookies_from_browser=None):
-    """Download a public YouTube (or yt-dlp supported) video with multi-client fallbacks."""
-    norm_url = normalize_youtube_url(url)
+                         quality="1080p", cookies_from_browser=None,
+                         range_start=None, range_end=None):
+    """Download a public YouTube, Twitch (VOD/clip), or yt-dlp supported video with fallbacks."""
+    norm_url = normalize_video_url(url)
+    source_kind = detect_link_source(norm_url)
     try:
         import yt_dlp
     except ImportError as e:
         raise RuntimeError(
-            "YouTube import requires yt-dlp (not installed). "
+            "Link import requires yt-dlp (not installed). "
             "Install it with 'pip install \"yt-dlp[default]\"' or drop a local video file."
         ) from e
 
@@ -934,17 +1094,26 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
         ff_loc = None
 
     js_rt = find_js_runtimes()
-    if js_rt:
-        logf(f"YouTube JS runtimes available: {', '.join(js_rt.keys())}")
-    else:
-        logf("No external JS runtime found; using fallback YouTube player clients.")
+    if source_kind == "youtube":
+        if js_rt:
+            logf(f"YouTube JS runtimes available: {', '.join(js_rt.keys())}")
+        else:
+            logf("No external JS runtime found; using fallback YouTube player clients.")
 
     q = str(quality or "1080p").strip().lower()
     if q not in YOUTUBE_QUALITIES:
         q = "1080p"
     max_h = {"480p": 480, "720p": 720, "1080p": 1080}.get(q)
 
-    if ff_loc:
+    if source_kind == "twitch":
+        # Twitch serves HLS MPEG-TS VODs & direct MP4 clips (prefer exact height cap, incl. 60fps)
+        if max_h:
+            fmt_primary = f"best[height<={max_h}]/bestvideo[height<={max_h}]+bestaudio/best"
+            fmt_simple = f"best[height<={max_h}]/best"
+        else:
+            fmt_primary = "best/bestvideo+bestaudio"
+            fmt_simple = "best"
+    elif ff_loc:
         if max_h:
             fmt_primary = (
                 f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio[ext=m4a]/"
@@ -961,9 +1130,27 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
             )
             fmt_simple = "best[ext=mp4]/best"
     else:
-        # Without ffmpeg we can only pick pre-muxed progressive streams
         fmt_primary = f"best[ext=mp4][height<={max_h}]/best[ext=mp4]/best" if max_h else "best[ext=mp4]/best"
         fmt_simple = "best[ext=mp4]/best"
+
+    # Optional section range download (huge speedup for multi-hour Twitch VODs & podcasts!)
+    def _to_sec(val):
+        if val in (None, ""):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        parsed_t = _parse_url_timestamp(str(val).strip())
+        if parsed_t is None:
+            raise ValueError(f"Invalid import range time '{val}'. Use seconds or mm:ss / hh:mm:ss (e.g. 12:00).")
+        return float(parsed_t)
+
+    sec_start = _to_sec(range_start)
+    sec_end = _to_sec(range_end)
+    if sec_start is not None and sec_start < 0:
+        sec_start = 0.0
+    use_range = (sec_start is not None and sec_start > 0) or (sec_end is not None and sec_end > 0)
+    if use_range and sec_start is not None and sec_end is not None and sec_end <= sec_start:
+        raise ValueError("Import range end time must be after start time.")
 
     def _fmt_speed(bps):
         if not bps or bps <= 0:
@@ -971,13 +1158,18 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
         mb = bps / (1024.0 * 1024.0)
         return f"{mb:.1f} MB/s" if mb >= 1.0 else f"{bps / 1024.0:.0f} KB/s"
 
-    # Build ordered retry strategies so YouTube downloads succeed even if one client hits SABR/EJS limits
-    is_yt = bool(extract_youtube_id(norm_url) or (urllib.parse.urlparse(norm_url).hostname or "").lower() in _YT_HOSTS)
+    # Build ordered retry strategies
+    is_yt = source_kind == "youtube"
     if is_yt:
         strategies = [
             ("default", fmt_primary, None),
             ("android/web_safari", fmt_primary, {"youtube": {"player_client": ["android", "web_safari"]}}),
             ("tv/mweb/ios", fmt_simple, {"youtube": {"player_client": ["tv_embedded", "mweb", "ios"]}}),
+        ]
+    elif source_kind == "twitch":
+        strategies = [
+            ("twitch-default", fmt_primary, None),
+            ("twitch-fallback", fmt_simple, None),
         ]
     else:
         strategies = [
@@ -985,7 +1177,11 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
             ("fallback", fmt_simple, None),
         ]
 
-    logf(f"Downloading video ({q}) from URL: {norm_url}")
+    src_label = {"youtube": "YouTube", "twitch": "Twitch"}.get(source_kind, "URL")
+    range_note = ""
+    if use_range:
+        range_note = f" [range {fmt_mmss(sec_start or 0)} -> {fmt_mmss(sec_end) if sec_end else 'end'}]"
+    logf(f"Downloading {src_label} video ({q}){range_note}: {norm_url}")
     last_err = None
 
     for idx, (label, fmt_str, ext_args) in enumerate(strategies, 1):
@@ -1002,9 +1198,14 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
             if st == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 done = d.get("downloaded_bytes") or 0
-                if total and progress_cb:
+                frag_i = d.get("fragment_index") or 0
+                frag_n = d.get("fragment_count") or 0
+                pct_raw = None
+                if total:
                     pct_raw = min(100.0, done * 100.0 / float(total))
-                    # Map stream downloads into 8..92% range smoothly
+                elif frag_n and frag_i:
+                    pct_raw = min(100.0, frag_i * 100.0 / float(frag_n))
+                if pct_raw is not None and progress_cb:
                     pct = max(8, min(92, int(8 + pct_raw * 0.84)))
                     spd = _fmt_speed(d.get("speed"))
                     eta = d.get("eta")
@@ -1014,8 +1215,8 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
                     if eta is not None and eta >= 0:
                         extras.append(f"ETA {fmt_mmss(eta)}")
                     suffix = f" ({', '.join(extras)})" if extras else ""
-                    what = "audio" if stream_idx[0] >= 1 else "video"
-                    progress_cb(pct, f"Downloading {what}... {int(pct_raw)}%{suffix}")
+                    what = "audio" if (source_kind == "youtube" and stream_idx[0] >= 1) else "video"
+                    progress_cb(pct, f"Downloading {src_label} {what}... {int(pct_raw)}%{suffix}")
             elif st == "finished":
                 fn = d.get("filename")
                 if fn:
@@ -1041,12 +1242,24 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
             "format": fmt_str,
             "outtmpl": os.path.join(out_dir, "%(title).60s_%(id)s.%(ext)s"),
             "restrictfilenames": True,
-            "overwrites": False,
-            "continuedl": True,
-            "concurrent_fragment_downloads": 3,
+            "overwrites": bool(use_range),
+            "continuedl": not use_range,
+            "concurrent_fragment_downloads": 6 if source_kind == "twitch" else 3,
             "progress_hooks": [_hook],
             "postprocessor_hooks": [_pp_hook],
         })
+        if use_range:
+            s_a = sec_start or 0.0
+            s_b = sec_end if sec_end is not None else float("inf")
+            opts["outtmpl"] = os.path.join(
+                out_dir, f"%(title).50s_%(id)s_{int(s_a)}s.%(ext)s"
+            )
+            try:
+                from yt_dlp.utils import download_range_func
+                opts["download_ranges"] = download_range_func(None, [(s_a, s_b)])
+                opts["force_keyframes_at_cuts"] = False
+            except Exception:
+                pass
         if ff_loc:
             opts["ffmpeg_location"] = ff_loc
             opts["merge_output_format"] = "mp4"
@@ -1054,7 +1267,7 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
             opts["extractor_args"] = ext_args
 
         if idx > 1:
-            logf(f"Retrying YouTube download with fallback client ({label})...")
+            logf(f"Retrying {src_label} download with fallback client ({label})...")
             if progress_cb:
                 progress_cb(6, f"Retrying via fallback client ({label})...")
 
@@ -1063,8 +1276,8 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
                 info = ydl.extract_info(norm_url, download=False)
                 if info and info.get("is_live"):
                     raise ValueError(
-                        "This video is currently live. Wait for the stream to finish, "
-                        "or paste a completed YouTube video / VOD link."
+                        f"This {src_label} stream is currently live. Wait for the stream to finish, "
+                        "or paste a completed VOD / clip link."
                     )
                 if info and progress_cb:
                     ttl = _safe_ascii(info.get("title") or "video")[:52]
@@ -1114,6 +1327,10 @@ def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_even
     raise RuntimeError(
         _format_ytdlp_error(last_err, has_cookies=bool(cookies_from_browser), has_js=bool(js_rt))
     ) from last_err
+
+
+download_video_url = download_youtube_url
+probe_video_url = probe_youtube_url
 
 
 # --------------------------------------------------------------------------- #
