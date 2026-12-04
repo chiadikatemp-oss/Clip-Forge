@@ -327,60 +327,180 @@ def build_ass(words, clip_start, clip_end, path):
 
 
 
+REFRAME_CHOICES = [
+    ("fit+blur", "Fit + blur (9:16)"),
+    ("auto", "Auto (face / fit+blur)"),
+    ("smart-crop", "Face crop (9:16)"),
+    ("center-crop", "Center crop (9:16)"),
+    ("original", "Original (no crop)"),
+]
+REFRAME_ALIASES = {
+    "fit+blur": "fit+blur",
+    "fit-blur": "fit+blur",
+    "fit_blur": "fit+blur",
+    "blur": "fit+blur",
+    "auto": "auto",
+    "smart-crop": "smart-crop",
+    "smart": "smart-crop",
+    "face-crop": "smart-crop",
+    "center-crop": "center-crop",
+    "center": "center-crop",
+    "original": "original",
+    "none": "original",
+}
+
+
+def normalize_reframe(reframe=None, vertical=True, smart_crop=True):
+    if reframe is not None:
+        key = reframe.strip().lower()
+        if key not in REFRAME_ALIASES:
+            valid = ", ".join(k for k, _ in REFRAME_CHOICES)
+            raise ValueError(f"Unknown reframe mode '{reframe}' (expected: {valid})")
+        return REFRAME_ALIASES[key]
+    if not vertical:
+        return "original"
+    return "smart-crop" if smart_crop else "center-crop"
+
+
 # --------------------------------------------------------------------------- #
-# face-aware crop
+# face-aware analysis
 # --------------------------------------------------------------------------- #
-def detect_face_x(inp, start, end):
+def analyze_faces(inp, start, end):
+    """Sample clip frames and return (avg_face_x, multi_face).
+
+    multi_face is True when at least two sampled frames show 2+ faces spread
+    wider than a 9:16 crop would comfortably fit (e.g. a wide two-shot).
+    """
     try:
         import cv2
         cap = cv2.VideoCapture(inp)
         cascade = cv2.CascadeClassifier(
             os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+        if cascade.empty():
+            cap.release()
+            return None, False
         xs = []
+        multi_hits = 0
+        samples = 0
         t = start
         step = max(0.5, (end - start) / 8)
-        while t < end and len(xs) < 8:
+        while t < end and samples < 8:
             cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
             ok, frame = cap.read()
             if not ok:
                 break
+            samples += 1
+            fh, _fw = frame.shape[:2]
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             faces = cascade.detectMultiScale(gray, 1.15, 5, minSize=(60, 60))
             if len(faces):
-                xs.append(float(faces[0][0] + faces[0][2] / 2))
+                # Track largest face for single-speaker framing
+                main = max(faces, key=lambda f: f[2] * f[3])
+                xs.append(float(main[0] + main[2] / 2))
+                if len(faces) >= 2:
+                    centers = [float(f[0] + f[2] / 2) for f in faces]
+                    crop_w = fh * 9.0 / 16.0
+                    if (max(centers) - min(centers)) > crop_w * 0.72:
+                        multi_hits += 1
             t += step
         cap.release()
-        if xs:
-            return sum(xs) / len(xs)
+        avg_x = (sum(xs) / len(xs)) if xs else None
+        return avg_x, (multi_hits >= 2)
     except Exception:
         pass
-    return None
+    return None, False
+
+
+def detect_face_x(inp, start, end):
+    avg_x, _multi = analyze_faces(inp, start, end)
+    return avg_x
+
+
+def build_fit_blur_filter(ass_basename=None, target_w=1080, target_h=1920):
+    """Build an FFmpeg filter_complex that fits the full frame over a blurred backdrop."""
+    # Downscale background to 1/4 res before Gaussian blur for smooth, fast CPU rendering
+    bw = max(64, (target_w // 4) & ~1)
+    bh = max(64, (target_h // 4) & ~1)
+    tail = f",ass='{ass_basename}'" if ass_basename else ""
+    return (
+        "[0:v]split=2[bg][fg];"
+        f"[bg]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+        f"crop={target_w}:{target_h},"
+        f"scale={bw}:{bh}:flags=bilinear,"
+        "gblur=sigma=12,"
+        "eq=brightness=-0.08:saturation=0.92,"
+        f"scale={target_w}:{target_h}:flags=bilinear,setsar=1[bg_out];"
+        f"[fg]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+        "setsar=1[fg_out];"
+        f"[bg_out][fg_out]overlay=(W-w)/2:(H-h)/2:shortest=1{tail},format=yuv420p[vout]"
+    )
 
 
 # --------------------------------------------------------------------------- #
 # render
 # --------------------------------------------------------------------------- #
-def render_clip(inp, start, end, out, vertical, smart_crop, ass_path, logf):
+def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
+                ass_path=None, logf=print, reframe=None, src_size=None):
     ff = get_ffmpeg()
-    vf = []
-    cwd = None
-    if vertical:
-        face_x = detect_face_x(inp, start, end) if smart_crop else None
-        cw = "min(iw,ih*9/16)"
-        if face_x is not None:
-            x = f"clip({face_x:.1f}-{cw}/2,0,iw-{cw})"
+    mode = normalize_reframe(reframe, vertical=vertical, smart_crop=smart_crop)
+    cwd = os.path.dirname(os.path.abspath(ass_path)) if ass_path else None
+    ass_name = os.path.basename(ass_path) if ass_path else None
+
+    src_w, src_h = src_size if src_size else (0, 0)
+    already_9x16 = src_w > 0 and src_h > 0 and abs((src_w / float(src_h)) - (9.0 / 16.0)) <= 0.02
+
+    face_x = None
+    effective_mode = mode
+    if mode == "auto":
+        if already_9x16:
+            effective_mode = "center-crop"
+            logf("      reframe: auto -> already 9:16")
         else:
-            x = f"(iw-{cw})/2"
-        vf.append(f"crop=w='{cw}':h=ih:x='{x}':y=0")
-        vf.append("scale=1080:1920:flags=lanczos")
-    if ass_path:
-        # relative name + cwd avoids Windows path-escaping issues in filtergraphs
-        vf.append(f"ass='{os.path.basename(ass_path)}'")
-        cwd = os.path.dirname(os.path.abspath(ass_path))
-    cmd = [ff, "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", os.path.abspath(inp),
-           "-vf", ",".join(vf) if vf else "null",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", os.path.abspath(out)]
+            face_x, multi_face = analyze_faces(inp, start, end)
+            if multi_face:
+                effective_mode = "fit+blur"
+                logf("      reframe: auto -> fit+blur (wide multi-speaker shot)")
+            elif face_x is None:
+                effective_mode = "fit+blur"
+                logf("      reframe: auto -> fit+blur (no single face detected)")
+            else:
+                effective_mode = "smart-crop"
+                logf(f"      reframe: auto -> face crop (x={face_x:.0f})")
+    elif mode == "smart-crop" and not already_9x16:
+        face_x = detect_face_x(inp, start, end)
+    elif mode == "fit+blur":
+        if already_9x16:
+            logf("      reframe: source already 9:16 (scaling cleanly)")
+        else:
+            logf("      reframe: fit+blur (1080x1920)")
+
+    base_cmd = [ff, "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", os.path.abspath(inp)]
+    encode_args = [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", os.path.abspath(out),
+    ]
+
+    if effective_mode == "fit+blur" and not already_9x16:
+        fc = build_fit_blur_filter(ass_basename=ass_name)
+        cmd = base_cmd + ["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?"] + encode_args
+    else:
+        vf = []
+        if effective_mode != "original":
+            if already_9x16:
+                vf.append("scale=1080:1920:flags=lanczos")
+            else:
+                cw = "min(iw,ih*9/16)"
+                if effective_mode == "smart-crop" and face_x is not None:
+                    x = f"clip({face_x:.1f}-{cw}/2,0,iw-{cw})"
+                else:
+                    x = f"(iw-{cw})/2"
+                vf.append(f"crop=w='{cw}':h=ih:x='{x}':y=0")
+                vf.append("scale=1080:1920:flags=lanczos")
+        if ass_name:
+            # relative name + cwd avoids Windows path-escaping issues in filtergraphs
+            vf.append(f"ass='{ass_name}'")
+        cmd = base_cmd + ["-vf", ",".join(vf) if vf else "null"] + encode_args
+
     r = subprocess.run(cmd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", cwd=cwd)
     if r.returncode != 0:
@@ -394,10 +514,11 @@ def render_clip(inp, start, end, out, vertical, smart_crop, ass_path, logf):
 # --------------------------------------------------------------------------- #
 def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
                  captions=True, vertical=True, smart_crop=True, logf=print,
-                 use_vad=True, cancel_event=None):
+                 use_vad=True, cancel_event=None, reframe=None):
     os.makedirs(outdir, exist_ok=True)
+    mode = normalize_reframe(reframe, vertical=vertical, smart_crop=smart_crop)
     dur, w, h = probe(inp)
-    logf(f"Input: {inp}  ({dur:.1f}s, {w}x{h})")
+    logf(f"Input: {inp}  ({dur:.1f}s, {w}x{h}, reframe={mode})")
     if dur < min_len:
         logf("Video shorter than min clip length - exporting the whole thing as one clip.")
         clips = 1
@@ -458,7 +579,10 @@ def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
                 if words:
                     ass = os.path.join(tmpdir, f"clip{i}.ass")
                     build_ass(words, c["start"], c["end"], ass)
-            ok = render_clip(inp, c["start"], c["end"], out, vertical, smart_crop, ass, logf)
+            ok = render_clip(inp, c["start"], c["end"], out,
+                             vertical=vertical, smart_crop=smart_crop,
+                             ass_path=ass, logf=logf, reframe=mode,
+                             src_size=(w, h))
             if ok:
                 made.append(out)
                 logf(f"      saved {out}")
@@ -500,14 +624,30 @@ def cli(argv=None):
     p.add_argument("--clips", type=int, default=3)
     p.add_argument("--min-len", type=float, default=15)
     p.add_argument("--max-len", type=float, default=45)
+    p.add_argument(
+        "--reframe", default=None,
+        choices=["fit+blur", "fit-blur", "auto", "smart-crop", "center-crop", "original"],
+        help="Vertical framing mode (default: fit+blur)",
+    )
     p.add_argument("--no-captions", action="store_true")
-    p.add_argument("--no-vertical", action="store_true")
-    p.add_argument("--no-smart-crop", action="store_true")
+    p.add_argument("--no-vertical", action="store_true",
+                   help="Alias for --reframe original")
+    p.add_argument("--no-smart-crop", action="store_true",
+                   help="Use center-crop instead of smart-crop when reframing by crop")
     p.add_argument("--no-vad", action="store_true")
     a = p.parse_args(argv)
+    if a.reframe is not None:
+        reframe = normalize_reframe(a.reframe)
+    elif a.no_vertical:
+        reframe = "original"
+    elif a.no_smart_crop:
+        reframe = "center-crop"
+    else:
+        reframe = "fit+blur"
     run_pipeline(a.input, a.output, a.model, a.clips, a.min_len, a.max_len,
                  not a.no_captions, not a.no_vertical, not a.no_smart_crop,
-                 logf=lambda m: print(m, flush=True), use_vad=not a.no_vad)
+                 logf=lambda m: print(m, flush=True), use_vad=not a.no_vad,
+                 reframe=reframe)
     return 0
 
 
@@ -521,6 +661,8 @@ def gui():
 
     _disable_win_quickedit()
     _DONE = object()
+    reframe_label_to_key = {label: key for key, label in REFRAME_CHOICES}
+    reframe_labels = [label for _key, label in REFRAME_CHOICES]
 
     class App:
         def __init__(self, root):
@@ -559,18 +701,17 @@ def gui():
                         ).grid(row=1, column=1, sticky="w", pady=(6, 0))
             ttk.Spinbox(opt, from_=10, to=300, width=4, textvariable=self.vars["maxlen"]
                         ).grid(row=1, column=3, sticky="w", pady=(6, 0))
+            ttk.Label(opt, text="Auto reframe:").grid(row=2, column=0, sticky="w", pady=(6, 0))
+            self.vars["reframe"] = tk.StringVar(value=reframe_labels[0])
+            ttk.Combobox(opt, textvariable=self.vars["reframe"], width=23,
+                         values=reframe_labels,
+                         state="readonly").grid(row=2, column=1, columnspan=2, sticky="w", pady=(6, 0))
             self.vars["captions"] = tk.BooleanVar(value=True)
-            self.vars["vertical"] = tk.BooleanVar(value=True)
-            self.vars["smart"] = tk.BooleanVar(value=True)
             self.vars["vad"] = tk.BooleanVar(value=True)
             ttk.Checkbutton(opt, text="Burn captions", variable=self.vars["captions"]
-                            ).grid(row=2, column=0, sticky="w", pady=(6, 0))
-            ttk.Checkbutton(opt, text="Vertical 9:16", variable=self.vars["vertical"]
-                            ).grid(row=2, column=1, sticky="w", pady=(6, 0))
-            ttk.Checkbutton(opt, text="Face-aware crop", variable=self.vars["smart"]
-                            ).grid(row=2, column=2, sticky="w", pady=(6, 0))
+                            ).grid(row=3, column=0, sticky="w", pady=(6, 0))
             ttk.Checkbutton(opt, text="VAD filter", variable=self.vars["vad"]
-                            ).grid(row=2, column=3, sticky="w", pady=(6, 0), padx=(8, 0))
+                            ).grid(row=3, column=1, sticky="w", pady=(6, 0))
             btn_row = ttk.Frame(frm)
             btn_row.grid(row=3, column=0, columnspan=3, pady=8)
             self.btn = ttk.Button(btn_row, text="Start clipping", command=self.start)
@@ -628,9 +769,8 @@ def gui():
                     "clips": int(self.vars["clips"].get()),
                     "min_len": float(self.vars["minlen"].get()),
                     "max_len": float(self.vars["maxlen"].get()),
+                    "reframe": reframe_label_to_key.get(self.vars["reframe"].get(), "fit+blur"),
                     "captions": bool(self.vars["captions"].get()),
-                    "vertical": bool(self.vars["vertical"].get()),
-                    "smart_crop": bool(self.vars["smart"].get()),
                     "use_vad": bool(self.vars["vad"].get()),
                 }
             except ValueError as e:
@@ -652,8 +792,7 @@ def gui():
                     min_len=cfg["min_len"],
                     max_len=cfg["max_len"],
                     captions=cfg["captions"],
-                    vertical=cfg["vertical"],
-                    smart_crop=cfg["smart_crop"],
+                    reframe=cfg["reframe"],
                     use_vad=cfg["use_vad"],
                     cancel_event=cancel_event,
                     logf=self.log)

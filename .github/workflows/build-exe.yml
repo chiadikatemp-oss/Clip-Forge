@@ -96,18 +96,54 @@ jobs:
                   outputs = [f for f in os.listdir(outdir) if f.endswith(".mp4")]
                   if not outputs:
                       raise RuntimeError(f"No output clip! STDOUT: {r.stdout[-1500:]}")
+                  if "reframe: fit+blur (1080x1920)" not in r.stdout:
+                      raise RuntimeError(f"Expected fit+blur log line! STDOUT: {r.stdout[-1500:]}")
+
+                  # 3. Verify output frame is 1080x1920 with non-black blurred top/bottom backdrop
+                  import cv2
+                  out_clip = os.path.join(outdir, outputs[0])
+                  cap = cv2.VideoCapture(out_clip)
+                  ok, frame = cap.read()
+                  cap.release()
+                  if not ok or frame is None:
+                      raise RuntimeError(f"Could not read frame from {out_clip}")
+                  fh, fw = frame.shape[:2]
+                  if (fw, fh) != (1080, 1920):
+                      raise RuntimeError(f"Expected 1080x1920, got {fw}x{fh}")
+                  top_bar = frame[80:300, 100:980]
+                  fg_mid = frame[760:1160, 100:980]
+                  top_mean = float(top_bar.mean())
+                  top_lap = float(cv2.Laplacian(cv2.cvtColor(top_bar, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+                  fg_lap = float(cv2.Laplacian(cv2.cvtColor(fg_mid, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+                  if top_mean < 10.0:
+                      raise RuntimeError(f"Top blur bar looks black (mean={top_mean:.2f})")
+                  if top_lap >= fg_lap:
+                      raise RuntimeError(f"Top bar not softer than foreground (top_lap={top_lap:.1f}, fg_lap={fg_lap:.1f})")
+
+                  # 4. Also verify --reframe auto selects fit+blur on a no-face landscape video
+                  outdir_auto = os.path.join(td, "out_auto")
+                  ra = subprocess.run([
+                      exe, "--input", sample, "--output", outdir_auto,
+                      "--model", "tiny", "--reframe", "auto",
+                      "--clips", "1", "--min-len", "3", "--max-len", "12",
+                  ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+                  if ra.returncode != 0 or "reframe: auto -> fit+blur" not in ra.stdout:
+                      raise RuntimeError(f"auto reframe failed ({ra.returncode}): {ra.stdout[-1200:]}")
+
                   seg_line = next((l.strip() for l in r.stdout.splitlines() if "Transcription complete:" in l), "")
                   lang_line = next((l.strip() for l in r.stdout.splitlines() if "Language:" in l), "")
                   summary = (
                       f"ClipForge.exe verified: {size_mb:.1f} MB | "
                       f"SHA-256: {digest} | "
-                      f"{lang_line} | {seg_line} | Output: {outputs[0]}"
+                      f"{lang_line} | {seg_line} | "
+                      f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f} < fg_lap={fg_lap:.1f}) | "
+                      f"auto->fit+blur OK | Output: {outputs[0]}"
                   )
                   emit("notice", summary)
                   step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
                   if step_summary:
                       with open(step_summary, "a", encoding="utf-8") as sf:
-                          sf.write(f"### Build Summary\n- **File:** `ClipForge.exe` ({size_mb:.1f} MB)\n- **SHA-256:** `{digest}`\n- **Smoke test (real TTS speech, model=base, captions ON):** Passed - {lang_line}; {seg_line}; output `{outputs[0]}`\n")
+                          sf.write(f"### Build Summary\n- **File:** `ClipForge.exe` ({size_mb:.1f} MB)\n- **SHA-256:** `{digest}`\n- **Smoke test (real TTS speech, model=base, fit+blur, captions ON):** Passed - {lang_line}; {seg_line}; `1080x1920` (bg mean `{top_mean:.1f}`, blur variance `{top_lap:.1f}` < fg `{fg_lap:.1f}`); `--reframe auto` OK; output `{outputs[0]}`\n")
           except BaseException as exc:
               emit("error", f"{type(exc).__name__}: {exc}")
               traceback.print_exc()
