@@ -578,8 +578,14 @@
       const tip = ss
         ? `Hook ${ss.hook} · Story ${ss.story} · Payoff ${ss.payoff} · Energy ${ss.energy} · Clarity ${ss.clarity}`
         : `Editorial viral score: ${c.score}/100`;
+      const partHtml = (clips.length > 1 && c.story_part)
+        ? `<span class="cc-part" title="${escHtml(c.story_role || "Storyline order")}">${escHtml(c.story_part.replace(/\/\d+$/, ""))}</span>`
+        : "";
       const archHtml = c.archetype
         ? `<span class="cc-arch">${escHtml(c.archetype)}</span>`
+        : "";
+      const linkHtml = (clips.length > 1 && c.story_link)
+        ? `<div class="cc-link" title="${escHtml(c.story_link)}">↳ ${escHtml(c.story_role ? c.story_role + " · " : "")}${escHtml((c.story_threads && c.story_threads.length) ? c.story_threads.join(", ") : c.story_link)}</div>`
         : "";
       return `
         <div class="clip-card${active}" data-cid="${escHtml(c.id)}">
@@ -588,6 +594,7 @@
             ${thumbHtml}
             <div class="cc-meta">
               <div class="cc-badges">
+                ${partHtml}
                 <span class="score-badge ${scoreClass(c.score)}" title="${escHtml(tip)}">${c.score}</span>
                 ${archHtml}
                 <span class="cc-time">${fmtTime(dur)} · ${fmtTime(c.start)}–${fmtTime(c.end)}</span>
@@ -596,6 +603,7 @@
             </div>
           </div>
           <div class="cc-hook">${escHtml(c.hook || "")}</div>
+          ${linkHtml}
         </div>
       `;
     }).join("");

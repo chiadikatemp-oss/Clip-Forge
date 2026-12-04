@@ -272,17 +272,17 @@ def _build_demo_project():
         segments.append({"start": sa, "end": sb, "text": txt, "words": words})
 
     meta = [
-        ("The number one secret about local AI", "Why wait 20 minutes uploading gigabytes?", 88,
-         "Selected for strong opening hook, engaging question, concrete numbers/details.", 1),
         ("From zero funding to 2,000 contributors", "Would you have thought 10 years ago...", 84,
-         "Selected for engaging question, concrete numbers/details, high vocal energy.", 0),
+         "Story Arc", "Origin hook, engaging question, concrete numbers/details.", 0),
+        ("The number one secret about local AI", "Why wait 20 minutes uploading gigabytes?", 88,
+         "Hard Truth", "Strong opening hook, engaging question, concrete numbers/details.", 1),
         ("Three things that do 90% of viral shorts", "Most people think viral shorts need complicated editing.", 79,
-         "Selected for contrarian opening hook, concrete numbers/details, tight pacing.", 2),
+         "Listicle", "Contrarian opening hook, multi-step breakdown, tight pacing.", 2),
         ("What happens when accounts switch off?", "What happens when cloud accounts switch off overnight?", 74,
-         "Selected for engaging question, clear payoff at the close.", 3),
+         "Q&A Breakdown", "Engaging question, clear payoff at the close.", 3),
     ]
     clips = []
-    for rank, (title, hook, score, reason, seg_idx) in enumerate(meta, 1):
+    for rank, (title, hook, score, arch, reason, seg_idx) in enumerate(meta, 1):
         seg = segments[seg_idx]
         c_words = [dict(w, deleted=False) for w in seg["words"]]
         niches = [lbl for _nid, lbl, _sc, _tags in eng.detect_clip_niches(seg["text"], "", title)[:2]]
@@ -292,6 +292,7 @@ def _build_demo_project():
             "start": seg["start"],
             "end": seg["end"],
             "score": score,
+            "archetype": arch,
             "title": title,
             "hook": hook,
             "reason": reason,
@@ -307,6 +308,10 @@ def _build_demo_project():
             "settings": dict(eng.DEFAULT_CLIP_SETTINGS),
             "thumb_path": "",
         })
+    eng.reannotate_storyline(clips)
+    for c in clips:
+        if c.get("story_link"):
+            c["reason"] = f"{c['story_part']} ({c['story_role']}): {c['reason'].rstrip('.')}. {c['story_link']}"
 
     return {
         "is_demo": True,
@@ -1002,7 +1007,7 @@ def make_handler(state: StudioState, studio_dir: str):
                             with state.lock:
                                 job["status"] = "done"
                                 job["progress"] = 100
-                                job["stage"] = f"Found {len(proj['clips'])} ranked clips"
+                                job["stage"] = f"Curated {len(proj['clips'])} connected clips (in timeline order)"
                                 job["result"] = {"project": state.serialize_project()}
                                 job["finished_at"] = time.time()
                         except InterruptedError:
@@ -1078,6 +1083,7 @@ def make_handler(state: StudioState, studio_dir: str):
                             "thumb_path": tjpg,
                         }
                         proj["clips"].append(new_clip)
+                        eng.reannotate_storyline(proj["clips"])
                     return self._send_json({"clip_id": cid, "project": state.serialize_project()})
 
                 if path.startswith("/api/project/clips/") and path.endswith("/caption"):
@@ -1311,8 +1317,7 @@ def make_handler(state: StudioState, studio_dir: str):
                     if not proj:
                         return self._send_json({"error": "No active project"}, 400)
                     proj["clips"] = [c for c in proj["clips"] if c["id"] != cid]
-                    for idx, c in enumerate(proj["clips"], 1):
-                        c["rank"] = idx
+                    eng.reannotate_storyline(proj["clips"])
                 return self._send_json({"ok": True, "project": state.serialize_project()})
             return self._send_json({"error": "Not found"}, 404)
 

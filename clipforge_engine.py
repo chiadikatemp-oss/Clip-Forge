@@ -2456,6 +2456,288 @@ def _classify_clip_archetype(text, first_text, has_q, has_list, has_story, has_r
     return "Key Insight"
 
 
+_PROPER_ENTITY_RE = re.compile(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-zA-Z0-9]{2,})\b")
+
+
+def _extract_story_entities(text):
+    """Extract capitalized names/brands/terms & concrete numbers that anchor a storyline."""
+    ents = set()
+    for m in _PROPER_ENTITY_RE.findall(text or ""):
+        low = m.lower()
+        if low not in STOPWORDS and low not in SOFT_FILLERS and low not in ("the", "and", "but", "this", "that", "here", "there", "what", "when", "why", "how"):
+            ents.add(low)
+    for m in re.findall(r"\$[\d,.]+[kKmMbB]?|\b\d{4}\b", text or ""):
+        ents.add(m.lower())
+    return ents
+
+
+def _weighted_overlap(a_toks, b_toks, idf):
+    """Return (weighted_jaccard, top_shared_terms) emphasizing rare story-specific words."""
+    if not a_toks or not b_toks:
+        return 0.0, []
+    inter = a_toks & b_toks
+    if not inter:
+        return 0.0, []
+    inter_w = sum(idf.get(t, 1.0) for t in inter)
+    union_w = sum(idf.get(t, 1.0) for t in (a_toks | b_toks))
+    sim = inter_w / union_w if union_w > 0 else 0.0
+    shared_sorted = sorted(
+        (t for t in inter if t not in GENERIC_TAG_WORDS and len(t) >= 3),
+        key=lambda t: (-idf.get(t, 1.0), -len(t), t),
+    )
+    if not shared_sorted:
+        shared_sorted = sorted(inter, key=lambda t: (-idf.get(t, 1.0), -len(t), t))
+    return sim, shared_sorted[:3]
+
+
+def _pick_story_role(pos, total, clip):
+    """Assign a macro narrative role for clip position pos (0-indexed) out of total."""
+    if total <= 1:
+        return "Standalone Highlight"
+    if pos == 0:
+        return "Opening Hook"
+    if pos == total - 1:
+        return "Climax & Payoff"
+    frac = pos / float(max(1, total - 1))
+    arch = str(clip.get("archetype") or "")
+    txt = str(clip.get("text") or "")
+    if arch in ("Hot Take", "Hard Truth") or CONTRAST_RE.search(txt):
+        return "Turning Point" if frac >= 0.45 else "Rising Tension"
+    if arch in ("Listicle", "Actionable Tip", "Data Insight", "Q&A Breakdown"):
+        return "Key Breakdown"
+    if arch in ("Hype Moment", "High Energy"):
+        return "Peak Escalation"
+    return "Setup & Context" if frac < 0.38 else ("Escalation" if frac < 0.72 else "Pre-Climax")
+
+
+def reannotate_storyline(clips):
+    """Sort clips chronologically and annotate Part X/N, role, and storyline bridges."""
+    if not clips:
+        return clips
+    clips.sort(key=lambda c: (float(c.get("start", 0.0)), float(c.get("end", 0.0))))
+    total = len(clips)
+    toks_list = [_content_tokens((c.get("text") or "") + " " + (c.get("title") or "")) for c in clips]
+    df = {}
+    for ts in toks_list:
+        for t in ts:
+            df[t] = df.get(t, 0) + 1
+    idf = {t: math.log((total + 1.5) / (cnt + 0.5)) + 1.0 for t, cnt in df.items()}
+
+    for idx, c in enumerate(clips):
+        part_no = idx + 1
+        c["rank"] = part_no
+        c["story_part"] = f"Part {part_no}/{total}" if total > 1 else "Highlight"
+        role = _pick_story_role(idx, total, c)
+        c["story_role"] = role
+
+        prev_shared = []
+        next_shared = []
+        if idx > 0:
+            _, prev_shared = _weighted_overlap(toks_list[idx - 1], toks_list[idx], idf)
+        if idx + 1 < total:
+            _, next_shared = _weighted_overlap(toks_list[idx], toks_list[idx + 1], idf)
+
+        threads = list(dict.fromkeys(prev_shared[:2] + next_shared[:2]))[:3]
+        c["story_threads"] = threads
+
+        if total == 1:
+            c["story_link"] = "Complete standalone viral moment."
+        elif idx == 0:
+            if next_shared:
+                c["story_link"] = f"Opens the storyline -> sets up Part 2 ({', '.join(next_shared[:2])})."
+            else:
+                c["story_link"] = "Opens the storyline from the earliest viral moment."
+        elif idx == total - 1:
+            if prev_shared:
+                c["story_link"] = f"Pays off Part {part_no - 1} ({', '.join(prev_shared[:2])}) to close the arc."
+            else:
+                c["story_link"] = f"Closes the storyline following Part {part_no - 1}."
+        else:
+            if prev_shared and next_shared:
+                nxt_only = [w for w in next_shared if w not in prev_shared]
+                if nxt_only:
+                    c["story_link"] = f"Continues Part {part_no - 1} ({', '.join(prev_shared[:2])}) -> bridges to Part {part_no + 1} ({nxt_only[0]})."
+                else:
+                    c["story_link"] = f"Builds on Part {part_no - 1} ({', '.join(prev_shared[:2])}) toward Part {part_no + 1}."
+            elif prev_shared:
+                c["story_link"] = f"Continues Part {part_no - 1} on {', '.join(prev_shared[:2])}."
+            elif next_shared:
+                c["story_link"] = f"Transitions into Part {part_no + 1} on {', '.join(next_shared[:2])}."
+            else:
+                c["story_link"] = f"Next key beat after Part {part_no - 1} in timeline order."
+    return clips
+
+
+def _select_storyline_chain(nodes, max_results, total_span, max_ov_ratio, min_gap_s):
+    """Select up to max_results non-overlapping clips in chronological order via DP.
+
+    Maximizes individual viral quality PLUS storyline continuity (Goldilocks shared
+    themes/entities without repetition, tail-to-head keyword handoff, shared niche,
+    and macro 3-act Opening -> Escalation -> Payoff flow).
+    """
+    m = len(nodes)
+    if m == 0:
+        return []
+    # Sort strictly chronologically by start time
+    ordered = sorted(nodes, key=lambda x: (x["start"], x["end"], -x["raw_score"]))
+    if max_results <= 1 or m == 1:
+        best = max(ordered, key=lambda x: x["raw_score"] + 0.15 * x["open_hook"])
+        return [best]
+
+    # IDF weights across the candidate pool so specific story concepts outweigh generic words
+    df = {}
+    for nd in ordered:
+        for t in nd["_toks"]:
+            df[t] = df.get(t, 0) + 1
+    idf = {t: math.log((m + 1.5) / (cnt + 0.5)) + 1.0 for t, cnt in df.items()}
+
+    # Precompute valid chronological edges (u -> v) and storyline transition weights
+    raw_vals = [nd["raw_score"] for nd in ordered]
+    top_raw = max(raw_vals)
+    span_start = ordered[0]["start"]
+
+    # Determine feasible max chain length (greedy earliest-finish interval scheduling)
+    feas = 0
+    last_end = -1e18
+    for nd in ordered:
+        if nd["start"] >= last_end + min_gap_s - 0.01:
+            feas += 1
+            last_end = nd["end"]
+    target_k = min(max_results, max(1, feas))
+    # Also allow slight overlap if max_ov_ratio > 0 to reach max_results on tighter videos
+    edges = [[] for _ in range(m)]
+    ideal_stride = total_span / float(max(1, target_k))
+    inv_stride = 1.0 / max(20.0, ideal_stride * 0.85)
+
+    for v in range(m):
+        nv = ordered[v]
+        vs, ve = nv["start"], nv["end"]
+        vd = max(1.0, ve - vs)
+        for u in range(v):
+            nu = ordered[u]
+            us, ue = nu["start"], nu["end"]
+            if vs <= us + 0.5:
+                continue
+            ov = min(ve, ue) - max(vs, us)
+            min_d = min(vd, max(1.0, ue - us))
+            if ov > max_ov_ratio * min_d:
+                continue
+            if min_gap_s > 0.0 and ov > -min_gap_s:
+                continue
+
+            # 1. Goldilocks lexical storyline thread (connected topic, NOT duplicate)
+            wsim, _shared = _weighted_overlap(nu["_toks"], nv["_toks"], idf)
+            if wsim > 0.62:
+                # Near-duplicate talking point -> penalize repetition
+                thread_sc = -2.2 * (wsim - 0.50)
+            elif wsim >= 0.05:
+                # Smooth bell peaking around wsim = 0.24 (shared thread + fresh progression)
+                d = (wsim - 0.24) / 0.19
+                thread_sc = 1.35 * math.exp(-(d * d))
+            else:
+                thread_sc = 0.0
+
+            # 2. Proper-noun / entity carry-over (same person, brand, product, dollar stake)
+            shared_ents = len(nu["_ents"] & nv["_ents"])
+            ent_sc = min(0.85, shared_ents * 0.32)
+
+            # 3. Tail-to-head narrative handoff (end of Part t sets up start of Part t+1)
+            handoff_inter = nu["_tail_toks"] & nv["_head_toks"]
+            handoff_sc = min(0.55, 0.28 * len(handoff_inter)) if handoff_inter else 0.0
+
+            # 4. Thematic niche consistency
+            niche_sc = 0.35 if (nu["_niches"] and nv["_niches"] and (nu["_niches"] & nv["_niches"])) else 0.0
+
+            # 5. Subtle rising-energy flow bonus (keeps momentum climbing across parts)
+            rise_sc = 0.18 if (nv["energy"] >= nu["energy"] * 0.95 and nv["burst"] >= nu["burst"]) else 0.0
+
+            # 6. Gentle chronological pacing stride on longer videos (>= 2.5 min)
+            stride_sc = 0.0
+            if total_span >= 150.0 and target_k >= 2:
+                gap_mid = ((vs + ve) - (us + ue)) * 0.5
+                ds = (gap_mid - ideal_stride) * inv_stride
+                stride_sc = 0.30 * math.exp(-(ds * ds))
+
+            trans = thread_sc + ent_sc + handoff_sc + niche_sc + rise_sc + stride_sc
+            edges[v].append((u, trans))
+
+    def _node_role_bonus(nd, step_idx, k_len):
+        b = 0.0
+        if step_idx == 0:
+            # Favor strong cold-open / story setup & slightly favor earliest viral hook
+            b += 0.38 * nd["open_hook"] + (0.45 if nd["has_story"] else 0.0) + (0.25 if nd["has_q"] else 0.0)
+            if total_span >= 60.0 and nd["raw_score"] >= top_raw - 2.6:
+                early_ratio = max(0.0, 1.0 - (nd["start"] - span_start) / max(1.0, total_span * 0.65))
+                b += 0.35 * early_ratio
+        elif step_idx == k_len - 1 and k_len >= 2:
+            # Favor strong closing payoff / resolution / emotional climax
+            b += (0.65 if nd["tail_payoff"] else 0.0) + 0.25 * nd["payoff_ax"] + min(0.35, nd["burst"] * 1.2)
+        else:
+            # Middle parts: tension, contrast twists, frameworks, concrete stats
+            b += (0.35 if nd["has_contrast"] else 0.0) + (0.30 if nd["has_list"] else 0.0) + (0.20 if nd["has_num"] else 0.0)
+        return b
+
+    # Run DP for chain lengths up to max_results; pick the longest valid chain (up to max_results)
+    # whose average editorial quality remains strong.
+    k_cap = min(max_results, m)
+    neg_inf = -1e18
+    dp = [[neg_inf] * m for _ in range(k_cap)]
+    parent = [[-1] * m for _ in range(k_cap)]
+
+    for v in range(m):
+        dp[0][v] = ordered[v]["raw_score"] + _node_role_bonus(ordered[v], 0, k_cap)
+
+    best_len = 1
+    for step in range(1, k_cap):
+        any_valid = False
+        for v in range(m):
+            nv = ordered[v]
+            base_v = nv["raw_score"] + _node_role_bonus(nv, step, k_cap)
+            best_prev = neg_inf
+            best_u = -1
+            for u, trans in edges[v]:
+                prev_val = dp[step - 1][u]
+                if prev_val <= neg_inf * 0.5:
+                    continue
+                cand_val = prev_val + base_v + trans
+                if cand_val > best_prev:
+                    best_prev = cand_val
+                    best_u = u
+            if best_u >= 0:
+                dp[step][v] = best_prev
+                parent[step][v] = best_u
+                any_valid = True
+        if any_valid:
+            best_len = step + 1
+        else:
+            break
+
+    # If the actual longest chain is shorter than k_cap, re-score final step with payoff bonus
+    last_step = best_len - 1
+    end_v = -1
+    best_total = neg_inf
+    for v in range(m):
+        val = dp[last_step][v]
+        if val <= neg_inf * 0.5:
+            continue
+        if best_len < k_cap and best_len >= 2:
+            val += (0.55 if ordered[v]["tail_payoff"] else 0.0) + 0.18 * ordered[v]["payoff_ax"]
+        if val > best_total:
+            best_total = val
+            end_v = v
+
+    if end_v < 0:
+        return [max(ordered, key=lambda x: x["raw_score"])]
+
+    chain_idx = []
+    cur = end_v
+    for step in range(last_step, -1, -1):
+        chain_idx.append(cur)
+        cur = parent[step][cur]
+    chain_idx.reverse()
+    return [ordered[idx] for idx in chain_idx]
+
+
 def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset=0.0, max_results=15):
     """Curate and rank well-constructed, self-contained viral clips using 3-act arc analysis.
 
@@ -2888,132 +3170,139 @@ def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset
             has_story, has_react, has_loop, energy, dens, burst, topic_hits,
         ))
 
-    # MMR-style greedy curation: balance raw editorial score with temporal separation,
-    # semantic novelty (avoid duplicate talking points), and timeline spread on long videos.
-    def _select(max_ov_ratio, min_gap_s):
-        chosen = []
-        used_idx = set()
-        while len(chosen) < max_results:
-            best_idx = -1
-            best_val = -1e9
-            for idx_e, item in enumerate(enriched):
-                if idx_e in used_idx:
-                    continue
-                raw, pa, pb, _i, _j, _ft, toks = item[0], item[1], item[2], item[3], item[4], item[5], item[6]
-                # Temporal overlap & breathing-room check
-                conflict = False
-                for p in chosen:
-                    ov = min(pb, p["end"]) - max(pa, p["start"])
-                    min_d = max(1.0, min(pb - pa, p["end"] - p["start"]))
-                    if ov > max_ov_ratio * min_d:
-                        conflict = True
-                        break
-                    if min_gap_s > 0 and ov > -min_gap_s:
-                        conflict = True
-                        break
-                if conflict:
-                    continue
+    # Build a rich, timeline-diverse pool of strong viral candidate nodes for storyline DP.
+    # Also ensure strong early/late sections aren't shut out when one section is extra loud.
+    def _build_node(it):
+        (raw, pa, pb, i, j, full_txt, toks, has_list,
+         hook_ax, story_ax, payoff_ax, energy_ax, clarity_ax,
+         open_hook, has_num, has_q, tail_payoff, has_contrast,
+         has_story, has_react, has_loop, energy, dens, burst, topic_hits) = it
 
-                # Semantic redundancy penalty vs already curated clips
-                max_sim = 0.0
-                if toks:
-                    for p in chosen:
-                        pt = p["_toks"]
-                        if pt:
-                            inter = len(toks & pt)
-                            union = len(toks | pt)
-                            if union:
-                                sim = inter / float(union)
-                                if sim > max_sim:
-                                    max_sim = sim
-                sim_pen = 2.4 * max(0.0, max_sim - 0.32)
+        archetype = _classify_clip_archetype(
+            full_txt, u_trim_texts[i], has_q, has_list, has_story, has_react,
+            has_contrast, has_num, tail_payoff, burst,
+        )
+        reasons = []
+        if topic_hits:
+            reasons.append(f"matches topic ({', '.join(topic_hits[:3])})")
+        if open_hook >= 1.1:
+            reasons.append("scroll-stopping opening hook")
+        elif open_hook >= 0.7:
+            reasons.append("strong cold open")
+        if has_list:
+            reasons.append("complete multi-step breakdown")
+        if has_story:
+            reasons.append("narrative story arc")
+        if has_contrast:
+            reasons.append("tension/twist beat")
+        if has_num:
+            reasons.append("concrete stats/details")
+        if has_q:
+            reasons.append("curiosity question")
+        if tail_payoff:
+            reasons.append("clean closing payoff")
+        elif u_clean_end[j]:
+            reasons.append("clean sentence close")
+        if has_loop:
+            reasons.append("tight topic loop")
+        if burst >= 0.15 or energy >= 1.2:
+            reasons.append("high vocal excitement")
+        elif dens >= 0.75:
+            reasons.append("punchy pacing")
+        if not reasons:
+            reasons.append("balanced pacing and self-contained speech")
 
-                # On longer videos (>= 8 min), gently encourage exploring under-represented sections
-                spread_bonus = 0.0
-                if total_span >= 480.0 and chosen:
-                    mid_t = (pa + pb) * 0.5
-                    nearest = min(abs(mid_t - (p["start"] + p["end"]) * 0.5) for p in chosen)
-                    if nearest >= total_span * 0.14:
-                        spread_bonus = 0.35
+        def _ax100(x, center, slope):
+            return int(round(max(28, min(99, 100.0 / (1.0 + math.exp(-(x - center) * slope))))))
 
-                val = raw - sim_pen + spread_bonus
-                if val > best_val:
-                    best_val = val
-                    best_idx = idx_e
-            if best_idx < 0:
+        subscores = {
+            "hook": _ax100(hook_ax, 1.0, 0.95),
+            "story": _ax100(story_ax, 1.1, 0.85),
+            "payoff": _ax100(payoff_ax, 0.95, 1.0),
+            "energy": _ax100(energy_ax, 1.25, 1.05),
+            "clarity": _ax100(clarity_ax, 0.35, 1.25),
+        }
+        # Split head vs tail tokens for narrative handoff detection between consecutive parts
+        head_toks = set()
+        tail_toks = set()
+        mid_k = i + (j - i) // 2
+        for k in range(i, min(j + 1, mid_k + 1)):
+            head_toks.update(u_tokens[k])
+        for k in range(max(i, mid_k), j + 1):
+            tail_toks.update(u_tokens[k])
+        niche_ids = {nid for nid, _lbl, _sc, _tags in detect_clip_niches(full_txt, topic_prompt)[:2]}
+        return {
+            "start": pa,
+            "end": pb,
+            "raw_score": raw,
+            "text": full_txt,
+            "first_text": u_trim_texts[i],
+            "archetype": archetype,
+            "subscores": subscores,
+            "reason": f"{archetype} - " + ", ".join(reasons[:3]) + ".",
+            "open_hook": open_hook,
+            "payoff_ax": payoff_ax,
+            "tail_payoff": tail_payoff,
+            "has_story": has_story,
+            "has_q": has_q,
+            "has_contrast": has_contrast,
+            "has_list": has_list,
+            "has_num": has_num,
+            "energy": energy,
+            "burst": burst,
+            "_toks": toks,
+            "_head_toks": head_toks,
+            "_tail_toks": tail_toks,
+            "_ents": _extract_story_entities(full_txt),
+            "_niches": niche_ids,
+        }
+
+    # Re-sort enriched after listicle boost, then pick up to M distinct candidate nodes
+    enriched.sort(key=lambda x: -x[0])
+    max_nodes = min(64, max(24, max_results * 5))
+    nodes = []
+
+    def _too_close_in_pool(pa, pb):
+        d = max(1.0, pb - pa)
+        for nd in nodes:
+            ov = min(pb, nd["end"]) - max(pa, nd["start"])
+            if ov > 0.58 * min(d, max(1.0, nd["end"] - nd["start"])):
+                return True
+        return False
+
+    # First reserve top candidate per timeline bucket (so earliest/middle/closing moments compete fairly)
+    n_buckets = min(max_results * 2, 12)
+    if n_buckets >= 2 and total_span >= min_len * 3.0:
+        bucket_w = total_span / float(n_buckets)
+        seen_b = set()
+        for it in enriched:
+            b_idx = max(0, min(n_buckets - 1, int(((it[1] + it[2]) * 0.5 - span_start) / bucket_w)))
+            if b_idx in seen_b:
+                continue
+            seen_b.add(b_idx)
+            if not _too_close_in_pool(it[1], it[2]):
+                nodes.append(_build_node(it))
+            if len(seen_b) >= n_buckets:
                 break
-            used_idx.add(best_idx)
-            it = enriched[best_idx]
-            (raw, pa, pb, i, j, full_txt, toks, has_list,
-             hook_ax, story_ax, payoff_ax, energy_ax, clarity_ax,
-             open_hook, has_num, has_q, tail_payoff, has_contrast,
-             has_story, has_react, has_loop, energy, dens, burst, topic_hits) = it
 
-            archetype = _classify_clip_archetype(
-                full_txt, u_trim_texts[i], has_q, has_list, has_story, has_react,
-                has_contrast, has_num, tail_payoff, burst,
-            )
+    for it in enriched:
+        if len(nodes) >= max_nodes:
+            break
+        if _too_close_in_pool(it[1], it[2]):
+            continue
+        nodes.append(_build_node(it))
 
-            reasons = []
-            if topic_hits:
-                reasons.append(f"matches topic ({', '.join(topic_hits[:3])})")
-            if open_hook >= 1.1:
-                reasons.append("scroll-stopping opening hook")
-            elif open_hook >= 0.7:
-                reasons.append("strong cold open")
-            if has_list:
-                reasons.append("complete multi-step breakdown")
-            if has_story:
-                reasons.append("narrative story arc")
-            if has_contrast:
-                reasons.append("tension/twist beat")
-            if has_num:
-                reasons.append("concrete stats/details")
-            if has_q:
-                reasons.append("curiosity question")
-            if tail_payoff:
-                reasons.append("clean closing payoff")
-            elif u_clean_end[j]:
-                reasons.append("clean sentence close")
-            if has_loop:
-                reasons.append("tight topic loop")
-            if burst >= 0.15 or energy >= 1.2:
-                reasons.append("high vocal excitement")
-            elif dens >= 0.75:
-                reasons.append("punchy pacing")
-            if not reasons:
-                reasons.append("balanced pacing and self-contained speech")
+    # Select optimal connected storyline chain in chronological order (strict non-overlap first)
+    gap_req = 2.0 if total_span >= max_len * 2.5 else 0.0
+    picked = _select_storyline_chain(nodes, max_results, total_span, 0.12, gap_req)
+    min_desired = min(max_results, max(1, int(total_span // max(10.0, min_len * 1.15))))
+    if len(picked) < min_desired:
+        relaxed = _select_storyline_chain(nodes, max_results, total_span, 0.28, 0.0)
+        if len(relaxed) > len(picked):
+            picked = relaxed
 
-            def _ax100(x, center, slope):
-                return int(round(max(28, min(99, 100.0 / (1.0 + math.exp(-(x - center) * slope))))))
-
-            subscores = {
-                "hook": _ax100(hook_ax, 1.0, 0.95),
-                "story": _ax100(story_ax, 1.1, 0.85),
-                "payoff": _ax100(payoff_ax, 0.95, 1.0),
-                "energy": _ax100(energy_ax, 1.25, 1.05),
-                "clarity": _ax100(clarity_ax, 0.35, 1.25),
-            }
-            chosen.append({
-                "start": pa,
-                "end": pb,
-                "raw_score": raw,
-                "text": full_txt,
-                "first_text": u_trim_texts[i],
-                "archetype": archetype,
-                "subscores": subscores,
-                "reason": f"{archetype} - " + ", ".join(reasons[:3]) + ".",
-                "_toks": toks,
-            })
-        return chosen
-
-    # Try strict non-overlapping curation first; gracefully relax only if video is very short
-    picked = _select(0.15, 2.5 if total_span >= max_len * 2.5 else 0.0)
-    if len(picked) < min(max_results, max(1, int(total_span // max(10.0, min_len * 1.1)))):
-        picked = _select(0.30, 0.0)
-
-    # Sort final curated picks by editorial strength (highest score first)
-    picked.sort(key=lambda c: -c["raw_score"])
+    # Always order strictly chronologically from the earliest viral clip found
+    picked.sort(key=lambda c: (float(c["start"]), float(c["end"])))
 
     # Calibrate raw scores into crisp, discriminative 0-100 viral scores
     results = []
@@ -3044,6 +3333,13 @@ def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset
                 platform="all", tone="viral", variant=idx - 1,
             ),
         })
+
+    # Annotate Part X/N, narrative role, and storyline link bridges between consecutive clips
+    reannotate_storyline(results)
+    for c in results:
+        if len(results) > 1 and c.get("story_link"):
+            base_r = c["reason"].rstrip(".")
+            c["reason"] = f"{c['story_part']} ({c['story_role']}): {base_r}. {c['story_link']}"
     return results
 
 
@@ -4196,8 +4492,8 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
         segs = fallback_segments(data, sr, time_offset=rs)
 
     if progress_cb:
-        progress_cb(90, "Scoring & ranking viral moments...")
-    logf("Curating viral moments (3-act arc, sentence bounds, hook, cohesion, payoff, energy)...")
+        progress_cb(90, "Curating connected viral storyline...")
+    logf("Curating connected viral storyline in chronological order (hook, narrative chain, payoff, energy)...")
     cands = score_windows(
         segs, data, sr,
         min(min_len, max(2.0, span)),
@@ -4221,6 +4517,10 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
             "end": round(end_fb, 3),
             "score": 60,
             "archetype": "Full Moment",
+            "story_part": "Highlight",
+            "story_role": "Standalone Highlight",
+            "story_threads": [],
+            "story_link": "Complete standalone viral moment.",
             "title": fb_title,
             "hook": "Full video segment",
             "reason": "Default segment (video shorter than target window).",

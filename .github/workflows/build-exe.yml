@@ -205,32 +205,41 @@ jobs:
                   if r3.returncode != 0 or not [f for f in os.listdir(outdir3) if f.endswith(".mp4")]:
                       raise RuntimeError(f"screen-cam failed ({r3.returncode}): {r3.stdout[-1200:]}")
 
-                  # 6. Verify 3-act viral clip curator + long link-video filename & non-zero start_time remux export
+                  # 6. Verify chronological connected storyline curator + long link-video filename & offset TS export
                   sys.path.insert(0, os.getcwd())
                   import numpy as np, clipforge_engine as eng
                   sr_t = 16000
-                  aud = np.full(sr_t * 95, 0.04, dtype=np.float32)
-                  # Energy bump + climax spike on viral story window (30..52s)
-                  aud[sr_t * 30:sr_t * 52] = 0.09
-                  aud[sr_t * 47:sr_t * 51] = 0.22
+                  aud = np.full(sr_t * 145, 0.04, dtype=np.float32)
+                  # Three connected startup story beats (early 16s, mid 55s, climax 105s) + sponsor + louder late climax
+                  aud[sr_t * 16:sr_t * 34] = 0.08
+                  aud[sr_t * 55:sr_t * 74] = 0.10
+                  aud[sr_t * 105:sr_t * 126] = 0.13
+                  aud[sr_t * 120:sr_t * 125] = 0.24
                   test_segs = [
                       {"start": 0.0, "end": 12.0, "text": "Hey guys welcome back to the channel, don't forget to subscribe and check today's sponsor use code TEST.", "words": []},
-                      {"start": 13.0, "end": 26.0, "text": "So yeah um like i said he just went and uh basically did the thing and", "words": []},
-                      {"start": 30.0, "end": 37.0, "text": "Um uh why do 90% of startups burn $500,000 before finding product market fit?",
-                       "words": [(30.0, 30.2, "Um"), (30.25, 30.5, "uh"), (30.6, 31.0, "why"), (31.0, 31.3, "do"),
-                                 (31.3, 31.8, "90%"), (31.8, 32.0, "of"), (32.0, 32.6, "startups"), (32.6, 33.1, "burn"),
-                                 (33.1, 34.0, "$500,000"), (34.0, 34.5, "before"), (34.5, 35.1, "finding"),
-                                 (35.1, 35.7, "product"), (35.7, 36.2, "market"), (36.2, 37.0, "fit?")]},
-                      {"start": 37.3, "end": 45.0, "text": "Most people think the problem is marketing, but actually they never talked to ten real customers first.", "words": []},
-                      {"start": 45.2, "end": 52.0, "text": "That's why cutting features in half saved our startup and tripled revenue overnight!", "words": []},
-                      {"start": 60.0, "end": 78.0, "text": "Here are 3 simple rules to scale any channel: first nail the hook, second cut dead air, third deliver a real payoff.", "words": []},
+                      {"start": 16.0, "end": 25.0, "text": "Um uh two years ago our startup nearly burned $500,000 before signing ten real customers.",
+                       "words": [(16.0, 16.2, "Um"), (16.25, 16.5, "uh"), (16.6, 17.0, "two"), (17.0, 17.5, "years"),
+                                 (17.5, 18.0, "ago"), (18.0, 18.4, "our"), (18.4, 19.2, "startup"), (19.2, 19.9, "nearly"),
+                                 (19.9, 20.6, "burned"), (20.6, 21.6, "$500,000"), (21.6, 22.3, "before"),
+                                 (22.3, 23.0, "signing"), (23.0, 23.5, "ten"), (23.5, 24.1, "real"), (24.1, 25.0, "customers.")]},
+                      {"start": 25.2, "end": 34.0, "text": "Why did almost every founder make the exact same pricing mistake right at launch?", "words": []},
+                      {"start": 38.0, "end": 51.0, "text": "So yeah um like i said anyway weather was kind of rainy near the parking garage and", "words": []},
+                      {"start": 55.0, "end": 64.5, "text": "Most people blamed marketing for low startup sales, but actually our pricing page confused every customer.", "words": []},
+                      {"start": 64.8, "end": 74.0, "text": "Here are 3 changes we made to our startup pricing: first cut tiers, second double value, third talk to customers daily.", "words": []},
+                      {"start": 79.0, "end": 94.0, "text": "By the way quick pizza recipe tip with spicy tomato sauce and garlic crust for dinner tonight.", "words": []},
+                      {"start": 105.0, "end": 115.5, "text": "Three weeks after fixing startup pricing and interviewing customers, revenue tripled past $1,200,000 overnight!", "words": []},
+                      {"start": 115.8, "end": 126.0, "text": "That's why listening to ten real customers saved our startup and changed everything in the end!", "words": []},
                   ]
-                  curated = eng.score_windows(test_segs, aud, sr_t, 12.0, 30.0, max_results=2)
-                  assert len(curated) >= 1, "Curator returned no clips"
-                  top_c = curated[0]
-                  assert 29.5 <= top_c["start"] <= 31.0, f"Expected viral hook clip #1 starting ~30.6s, got {top_c}"
-                  assert top_c.get("archetype") and isinstance(top_c.get("subscores"), dict)
-                  assert "sponsor" not in top_c["text"].lower()
+                  curated = eng.score_windows(test_segs, aud, sr_t, 12.0, 26.0, max_results=3)
+                  assert len(curated) == 3, f"Expected 3 connected storyline clips, got {len(curated)}: {curated}"
+                  # Must be strictly ordered chronologically from earliest viral clip!
+                  assert curated[0]["start"] < curated[1]["start"] < curated[2]["start"], f"Not chronological: {[c['start'] for c in curated]}"
+                  assert 15.8 <= curated[0]["start"] <= 17.2, f"Expected earliest startup clip starting ~16.6s, got {curated[0]['start']}"
+                  assert all("sponsor" not in c["text"].lower() and "pizza" not in c["text"].lower() for c in curated), f"Unrelated/sponsor clip leaked: {[c['title'] for c in curated]}"
+                  assert curated[0]["story_part"] == "Part 1/3" and curated[2]["story_part"] == "Part 3/3"
+                  assert curated[0]["story_role"] == "Opening Hook" and curated[2]["story_role"] == "Climax & Payoff"
+                  assert curated[1].get("story_threads") and curated[1].get("story_link")
+                  top_c = max(curated, key=lambda c: c["score"])
                   # Simulate remuxed Twitch/YouTube link video with very long filename & non-zero TS start_time
                   long_ts = os.path.join(td, "Super_Long_Twitch_VOD_Title_With_Lots_Of_Words_To_Stress_Windows_Max_Path_2184920311.ts")
                   subprocess.check_call([
@@ -255,7 +264,7 @@ jobs:
                       f"Studio UI+API OK | {yt_caps_note} | {lang_line} | {seg_line} | "
                       f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f}<fg_lap={fg_lap:.1f}) | "
                       f"MP4+SRT+FCPXML+TXT OK | split-screen+hook-teaser+punch-zoom+box OK | screen-cam+glow OK | "
-                      f"Curator({top_c['archetype']},{top_c['score']}) + LinkExport(offset-TS+MAX_PATH) OK"
+                      f"Storyline({len(curated)} parts, peak={top_c['score']}, threads={','.join(curated[1]['story_threads'][:2])}) + LinkExport(offset-TS+MAX_PATH) OK"
                   )
                   emit("notice", summary)
                   step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
