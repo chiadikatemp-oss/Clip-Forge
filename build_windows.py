@@ -1,4 +1,4 @@
-"""One-command Windows exe builder for ClipForge.
+"""One-command Windows exe builder for ClipForge Studio.
 
 Run on any Windows PC with Python 3.9+ installed:
     python build_windows.py
@@ -11,12 +11,17 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 PY = sys.executable
+STUDIO_ARG = f"studio{os.pathsep}studio"
 
 subprocess.check_call([PY, "-m", "pip", "install", "-r", "requirements.txt", "pyinstaller"])
 subprocess.check_call([
     PY, "-m", "PyInstaller",
     "--noconfirm", "--clean", "--onefile", "--console",
     "--name", "ClipForge",
+    "--add-data", STUDIO_ARG,
+    "--hidden-import", "clipforge_engine",
+    "--hidden-import", "clipforge_server",
+    "--hidden-import", "yt_dlp",
     "--collect-binaries", "ctranslate2",
     "--collect-binaries", "onnxruntime",
     "--hidden-import", "onnxruntime",

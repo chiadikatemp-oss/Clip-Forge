@@ -1,53 +1,89 @@
-# ClipForge — free AI clipper (Windows)
+# ClipForge Studio — free offline AI clipper (Windows)
 
-Turns any long video into scored, vertical, captioned short clips — fully offline,
-no API keys, no subscriptions, no limits. Everything is open source:
-[Whisper](https://github.com/SYSTRAN/faster-whisper) for speech, ffmpeg for cutting.
+Turns any long video into ranked, reframed, word-captioned short clips — **100% locally**,
+no upload wait, no watermark, no accounts, no API keys, no subscriptions, no limits.
+Powered by [faster-whisper](https://github.com/SYSTRAN/faster-whisper), OpenCV, and FFmpeg.
 
-## What it does
+## Features
 
-1. Transcribes the audio with local Whisper (word timestamps; model downloads once, free).
-2. Scores every sentence-aligned window for "virality": hook keywords, numbers/prices,
-   questions, speech energy/density, and a sweet-spot length bonus (~30 s).
-3. Picks the top N non-overlapping clips and cuts them frame-accurately.
-4. Reframes to 9:16 (1080x1920) with **Fit + blur** (full frame over a softly blurred,
-   dimmed backdrop), **Auto** (face crop for solo shots, automatic Fit + blur for wide
-   multi-speaker or no-face shots), face-aware crop, center crop, or original framing.
-5. Burns bold word-group captions (TikTok style) into each clip.
-6. Exports H.264 + AAC MP4s ready to post.
-
-Falls back gracefully: if Whisper can't run, it scores clips by speech energy instead
-(still cuts + reframes, just without captions).
+- **Modern Desktop Studio UI**: Double-click `ClipForge.exe` to open the built-in dark
+  local studio (auto-opens in Microsoft Edge / Chrome app-window mode or your default
+  browser) with zero-copy native file opening and instant byte-range video scrubbing.
+- **Interactive Demo Mode**: Click **Explore demo studio** to try every reframe mode,
+  caption style, word editor, safe-zone overlay, and Brand Kit control before loading a video.
+- **AI Highlight Scoring (0–100)**: Up to 15 ranked, non-overlapping clips with generated
+  title, hook line, editorial "why it works" reason, topic focus prompt boost, intro/sponsor
+  skipping, word-boundary snapping, and suggested social post caption + hashtags.
+- **Full-Transcript Search & Manual Clips**: Search across the entire recording, click any
+  line to seek, or create extra clips manually from any time range.
+- **Word-by-Word Interactive Editor**: Click any word to seek, snap clip start/end (`I`/`O`),
+  double-click to fix typos inline, or skip words from the final cut.
+- **Auto Reframe & Aspect Ratios (`9:16`, `1:1`, `16:9`)**:
+  - **Fit + blur** (default) — full uncropped frame over a smooth, softly dimmed Gaussian blurred backdrop
+  - **Auto (smart)** — active-speaker cuts for solo/alternating speech, 2-speaker split on wide two-shots, Fit + blur when no face is found
+  - **Active speaker** — face + lower-face motion tracking with clean camera cuts (no drift)
+  - **2-speaker split** — stacked top-and-bottom dual-speaker framing
+  - **Screen + cam** — content top (with blurred backdrop) + zoomed webcam corner below
+  - **Face crop**, **Center crop**, and **Original**
+  - **Drag right on the preview** to fine-tune horizontal focus per clip
+- **6 Animated Caption Styles + Off**: `Bold`, `Box`, `Glow`, `Karaoke`, `Clean`, `Pop`, or `Off`,
+  with font size, vertical position, words-per-line, uppercase toggle, and TikTok/Reels/Shorts **safe-zone guides**.
+- **Tight Pacing & Hooks**:
+  - Remove dead-air silences (jump-cuts quiet pauses from video & audio)
+  - Jump-cut filler words (`um`, `uh`, `er`, `ah`, `hmm`)
+  - Smart punch-in zoom (subtle alternating 1.07× zoom beats)
+  - 3-second climax hook teaser (cold open)
+  - Broadcast loudness leveling (`-14 LUFS` EBU R128)
+- **Brand Kit (saved locally)**: Upload a PNG/JPG logo (corner, width %, opacity), choose font
+  and primary / highlight / box colors.
+- **Pro Exports (`1080p` / `720p`)**: H.264 + AAC MP4 (`+faststart`), `.srt` subtitles,
+  Premiere Pro / DaVinci Resolve **`.fcpxml` v1.9** timeline linked to the local source file,
+  and ready-to-post `.txt` caption with hashtags.
+- **17+ Languages + Time Range**: Auto-detect or specify spoken language; optionally analyze
+  only a `mm:ss` sub-range of a long recording.
+- **Optional Public URL Import**: Paste a public YouTube link (via bundled `yt-dlp`) for
+  videos you own or have permission to repurpose.
 
 ## Usage
 
-GUI: `python clipforge.py` — pick video, settings, Start clipping.
-CLI: `python clipforge.py --input video.mp4 --output clips --model base --clips 3`
+**Studio UI (recommended):**
+```bat
+ClipForge.exe
+:: or from source:
+python clipforge.py
+```
 
-Options: `--model tiny|base|small|medium`, `--min-len/--max-len` seconds,
-`--reframe fit+blur|auto|smart-crop|center-crop|original` (default: `fit+blur`),
-`--no-captions`, `--no-vad`, `--no-vertical`, `--no-smart-crop`.
+**Headless server mode:**
+```bat
+python clipforge.py --studio --host 0.0.0.0 --port 8080 --no-browser
+```
 
-First run with a model downloads it from Hugging Face (tiny ~75 MB, base ~145 MB);
-afterwards it runs fully offline.
+**CLI batch mode:**
+```bat
+ClipForge.exe --input video.mp4 --output clips --reframe fit+blur --caption-style karaoke --xml
+```
 
-## Build ClipForge.exe (free, two ways)
+Key CLI options:
+- `--model tiny|base|small|medium` · `--language auto|en|es|...` · `--topic "pricing, funny"`
+- `--clips 1..15` · `--min-len 15` · `--max-len 60` · `--range-start S` · `--range-end S`
+- `--aspect 9:16|1:1|16:9` · `--quality 1080p|720p`
+- `--reframe fit+blur|auto|active-speaker|split-screen|screen-cam|smart-crop|center-crop|original`
+- `--crop-offset -1.0..1.0` · `--cam-corner bottom-right|bottom-left|top-right|top-left`
+- `--caption-style bold|box|glow|karaoke|clean|pop|off`
+- `--remove-silences` · `--remove-fillers` · `--punch-zoom` · `--hook-teaser` · `--no-loudnorm`
+- `--xml` (export `.fcpxml`) · `--no-srt` · `--no-caption-txt` · `--no-vad`
 
-**A. On any Windows PC:** install Python 3.9+ (check "Add to PATH"), then
+First run with a Whisper model downloads it from Hugging Face (`tiny` ~75 MB, `base` ~145 MB);
+afterwards it runs completely offline.
+
+## Build `ClipForge.exe` (free, two ways)
+
+**A. On any Windows PC:** install Python 3.9+ (tick *"Add python.exe to PATH"*), then
 double-click `build_windows.bat` (or run `python build_windows.py`).
-Result: `dist\ClipForge.exe` — a single self-contained file (ffmpeg bundled inside).
+Output: `dist\ClipForge.exe` — a single self-contained executable with FFmpeg and the Studio UI bundled inside.
 
-**B. No Windows needed:** push this folder to a free GitHub repo and let GitHub
-compile it: the included `.github/workflows/build-exe.yml` builds on every push and
-publishes `ClipForge-exe` as a downloadable artifact (Actions tab → latest run →
-Artifacts).
+**B. GitHub Actions:** pushes automatically trigger `.github/workflows/build-exe.yml` on
+`windows-latest` and publish `ClipForge-exe` under **Actions → latest run → Artifacts**.
 
-The exe is unsigned, so Windows SmartScreen shows a "unknown publisher" warning on
-first run: click *More info → Run anyway*. That's normal for any free self-built tool.
-
-## Notes
-
-- Captions use the font "Arial Black" (present on Windows; falls back gracefully elsewhere).
-- Face-aware crop uses OpenCV's bundled Haar cascade; center crop if no face found.
-- License of this script: MIT. Bundled binaries (ffmpeg via imageio-ffmpeg, Whisper
-  models) are free/open-licensed and carry their own terms.
+The `.exe` is unsigned, so Windows SmartScreen may show an "unknown publisher" warning on
+first run: click *More info → Run anyway*.

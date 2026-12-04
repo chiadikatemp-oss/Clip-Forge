@@ -1,0 +1,1956 @@
+#!/usr/bin/env python3
+"""
+ClipForge Engine — offline AI video analysis, highlight scoring, reframing,
+caption rendering, pacing edits, Brand Kit overlay, and NLE export.
+"""
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import wave
+from collections import Counter
+from xml.sax.saxutils import escape as xml_escape
+
+APP_NAME = "ClipForge"
+APP_VERSION = "2.0.0"
+
+# Prevent OpenMP duplicate-library aborts and thread oversubscription in frozen Windows builds
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", str(max(1, min(4, os.cpu_count() or 1))))
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+HOOK_RE = re.compile(
+    r"(number one|number 1|secret|never|nobody|nothing|you won't believe|unbelievable|"
+    r"shocking|insane|crazy|wild|truth is|mistake|actually|here's why|how to|stop doing|"
+    r"most people|the reason|what happens|changed everything|turned out|biggest|"
+    r"million|billion|trillion|record|world's most|100%|zero|"
+    r"\$[\d,.]+|\d[\d,.]*(?:\s*(?:thousand|million|billion|percent|k|m|x|years?)\b|%| dollars?))",
+    re.I,
+)
+
+PAYOFF_RE = re.compile(
+    r"(that's why|and that is|in the end|so basically|the takeaway|the lesson|"
+    r"turns out|which means|at the end of the day|so now|and suddenly|"
+    r"never again|completely changed|worked immediately|finally|that's how)",
+    re.I,
+)
+
+SKIP_RE = re.compile(
+    r"(don't forget to subscribe|like and subscribe|hit the bell|smash that like|"
+    r"today's sponsor|brought to you by|use code |link in the description|"
+    r"welcome back to the channel|before we get started|thanks for watching|"
+    r"check out our patreon|leave a comment below|see you in the next video)",
+    re.I,
+)
+
+FILLER_WORDS = {
+    "um", "uh", "umm", "uhh", "uhm", "erm", "er", "ah", "ahh", "hmm", "hm",
+}
+
+STOPWORDS = {
+    "the", "and", "for", "that", "this", "with", "you", "your", "are", "was", "were",
+    "have", "has", "had", "not", "but", "what", "when", "where", "who", "why", "how",
+    "all", "can", "will", "just", "from", "they", "them", "their", "there", "then",
+    "than", "about", "into", "out", "over", "like", "know", "think", "really", "very",
+    "going", "because", "would", "could", "should", "been", "being", "some", "more",
+    "also", "only", "even", "much", "many", "well", "yeah", "okay", "right", "mean",
+    "kind", "sort", "thing", "things", "something", "anything", "everything", "people",
+    "its", "it's", "i'm", "we're", "they're", "don't", "didn't", "can't", "won't",
+    "actually", "basically", "literally", "got", "get", "make", "made", "take", "took",
+    "one", "two", "three", "still", "here", "back", "down", "now", "way", "time",
+}
+
+LANGUAGES = [
+    ("auto", "Auto-detect"),
+    ("en", "English"),
+    ("es", "Spanish"),
+    ("pt", "Portuguese"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("zh", "Chinese"),
+]
+
+ASPECT_RATIOS = {
+    "9:16": {"1080p": (1080, 1920), "720p": (720, 1280)},
+    "1:1": {"1080p": (1080, 1080), "720p": (720, 720)},
+    "16:9": {"1080p": (1920, 1080), "720p": (1280, 720)},
+}
+
+REFRAME_CHOICES = [
+    ("fit+blur", "Fit + blur"),
+    ("auto", "Auto (smart)"),
+    ("active-speaker", "Active speaker"),
+    ("split-screen", "2-speaker split"),
+    ("screen-cam", "Screen + cam"),
+    ("smart-crop", "Face crop"),
+    ("center-crop", "Center crop"),
+    ("original", "Original"),
+]
+
+REFRAME_ALIASES = {
+    "fit+blur": "fit+blur",
+    "fit-blur": "fit+blur",
+    "fit_blur": "fit+blur",
+    "blur": "fit+blur",
+    "auto": "auto",
+    "active-speaker": "active-speaker",
+    "active_speaker": "active-speaker",
+    "speaker": "active-speaker",
+    "split-screen": "split-screen",
+    "split_screen": "split-screen",
+    "split": "split-screen",
+    "screen-cam": "screen-cam",
+    "screen_cam": "screen-cam",
+    "screen+cam": "screen-cam",
+    "smart-crop": "smart-crop",
+    "smart": "smart-crop",
+    "face-crop": "smart-crop",
+    "center-crop": "center-crop",
+    "center": "center-crop",
+    "original": "original",
+    "none": "original",
+}
+
+CAPTION_STYLES = ["bold", "box", "glow", "karaoke", "clean", "pop", "off"]
+
+DEFAULT_BRAND_KIT = {
+    "font_name": "Arial Black",
+    "primary_color": "#FFFFFF",
+    "accent_color": "#FACC15",
+    "box_color": "#111118",
+    "logo_path": "",
+    "logo_position": "top-right",
+    "logo_size_pct": 14,
+    "logo_opacity": 0.9,
+}
+
+DEFAULT_CLIP_SETTINGS = {
+    "aspect": "9:16",
+    "reframe": "fit+blur",
+    "crop_offset": 0.0,        # -1.0 (left) .. 0.0 (center) .. +1.0 (right)
+    "cam_corner": "bottom-right",
+    "caption_style": "bold",
+    "font_size": 78,
+    "margin_v": 300,
+    "words_per_chunk": 4,
+    "uppercase": True,
+    "remove_silences": False,
+    "silence_min_s": 0.65,
+    "remove_fillers": False,
+    "punch_zoom": False,
+    "hook_teaser": False,
+    "loudnorm": True,
+    "quality": "1080p",
+    "export_srt": True,
+    "export_xml": False,
+    "export_caption_txt": True,
+}
+
+
+# --------------------------------------------------------------------------- #
+# Brand Kit persistence
+# --------------------------------------------------------------------------- #
+def get_config_dir():
+    base = os.environ.get("APPDATA") if sys.platform == "win32" else os.path.expanduser("~")
+    folder = os.path.join(base or os.path.expanduser("~"), "ClipForge" if sys.platform == "win32" else ".clipforge")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def load_brand_kit():
+    path = os.path.join(get_config_dir(), "brand_kit.json")
+    kit = dict(DEFAULT_BRAND_KIT)
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in DEFAULT_BRAND_KIT:
+                    if k in data:
+                        kit[k] = data[k]
+        except Exception:
+            pass
+    if kit.get("logo_path") and not os.path.isfile(kit["logo_path"]):
+        kit["logo_path"] = ""
+    return kit
+
+
+def save_brand_kit(updates):
+    kit = load_brand_kit()
+    for k in DEFAULT_BRAND_KIT:
+        if k in updates:
+            kit[k] = updates[k]
+    kit["logo_size_pct"] = max(4, min(40, int(kit.get("logo_size_pct", 14) or 14)))
+    kit["logo_opacity"] = max(0.1, min(1.0, float(kit.get("logo_opacity", 0.9) or 0.9)))
+    if kit.get("logo_position") not in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        kit["logo_position"] = "top-right"
+    path = os.path.join(get_config_dir(), "brand_kit.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(kit, f, indent=2)
+    return kit
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def fmt_mmss(sec):
+    sec = max(0, int(round(sec)))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def normalize_reframe(reframe=None, vertical=True, smart_crop=True):
+    if reframe is not None:
+        key = str(reframe).strip().lower()
+        if key not in REFRAME_ALIASES:
+            valid = ", ".join(k for k, _ in REFRAME_CHOICES)
+            raise ValueError(f"Unknown reframe mode '{reframe}' (expected: {valid})")
+        return REFRAME_ALIASES[key]
+    if not vertical:
+        return "original"
+    return "smart-crop" if smart_crop else "center-crop"
+
+
+def hex_to_ass(hex_color, alpha=0):
+    """Convert #RRGGBB hex string to ASS &HAABBGGRR color string."""
+    s = str(hex_color or "#FFFFFF").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6 or not re.fullmatch(r"[0-9a-fA-F]{6}", s):
+        s = "FFFFFF"
+    rr, gg, bb = s[0:2].upper(), s[2:4].upper(), s[4:6].upper()
+    aa = max(0, min(255, int(alpha)))
+    return f"&H{aa:02X}{bb}{gg}{rr}"
+
+
+def sanitize_filename(name, fallback="clip"):
+    cleaned = re.sub(r"[^a-zA-Z0-9._ -]+", "", str(name or "")).strip()
+    cleaned = re.sub(r"\s+", "_", cleaned)[:60].strip("._-")
+    return cleaned or fallback
+
+
+def get_target_size(aspect="9:16", quality="1080p", src_size=None, mode="fit+blur"):
+    if mode == "original" and src_size and src_size[0] > 0 and src_size[1] > 0:
+        sw, sh = int(src_size[0]), int(src_size[1])
+        return (sw & ~1) or 2, (sh & ~1) or 2
+    ar = ASPECT_RATIOS.get(aspect, ASPECT_RATIOS["9:16"])
+    return ar.get(quality, ar["1080p"])
+
+
+def get_ffmpeg():
+    try:
+        import imageio_ffmpeg
+        p = imageio_ffmpeg.get_ffmpeg_exe()
+        if p and os.path.exists(p):
+            return p
+    except Exception:
+        pass
+    p = shutil.which("ffmpeg")
+    if p:
+        return p
+    raise RuntimeError("ffmpeg not found (install ffmpeg or the imageio-ffmpeg package)")
+
+
+def probe(path):
+    """Return (duration_s, width, height) for a video file."""
+    try:
+        import av
+        with av.open(path) as c:
+            dur = 0.0
+            w = h = 0
+            for s in c.streams:
+                if s.type == "video":
+                    w, h = s.codec_context.width, s.codec_context.height
+                    if s.duration:
+                        dur = float(s.duration * s.time_base)
+                elif s.type == "audio" and s.duration and not dur:
+                    dur = float(s.duration * s.time_base)
+            if not dur and c.duration:
+                dur = float(c.duration / av.time_base)
+        return dur, w, h
+    except Exception:
+        # Fallback via ffmpeg stderr parsing
+        ff = get_ffmpeg()
+        r = subprocess.run([ff, "-i", path], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        err = r.stderr or ""
+        dur = 0.0
+        m = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", err)
+        if m:
+            dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        w = h = 0
+        ms = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", err)
+        if ms:
+            w, h = int(ms.group(1)), int(ms.group(2))
+        return dur, w, h
+
+
+def probe_fps(path):
+    try:
+        import av
+        with av.open(path) as c:
+            for s in c.streams:
+                if s.type == "video" and s.average_rate:
+                    fps = float(s.average_rate)
+                    if 1.0 <= fps <= 240.0:
+                        return fps
+    except Exception:
+        pass
+    return 30.0
+
+
+def extract_thumbnail(video_path, timestamp_s, out_jpg, width=480):
+    """Extract a single JPEG preview frame at timestamp_s."""
+    ff = get_ffmpeg()
+    t = max(0.0, float(timestamp_s))
+    r = subprocess.run(
+        [ff, "-y", "-ss", f"{t:.3f}", "-i", os.path.abspath(video_path),
+         "-frames:v", "1", "-vf", f"scale={int(width)}:-2", "-q:v", "4", out_jpg],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return r.returncode == 0 and os.path.isfile(out_jpg)
+
+
+def extract_audio_wav(video_path, wav_path, range_start=None, range_end=None):
+    ff = get_ffmpeg()
+    cmd = [ff, "-y"]
+    if range_start is not None and float(range_start) > 0:
+        cmd += ["-ss", f"{float(range_start):.3f}"]
+    if range_end is not None and float(range_end) > 0:
+        cmd += ["-to", f"{float(range_end):.3f}"]
+    cmd += ["-i", os.path.abspath(video_path), "-vn", "-ac", "1", "-ar", "16000",
+            "-c:a", "pcm_s16le", wav_path]
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if r.returncode != 0 or not os.path.exists(wav_path):
+        raise RuntimeError("Audio extraction failed:\n" + (r.stderr or "")[-1000:])
+
+
+def read_wav_mono(path):
+    import numpy as np
+    with wave.open(path, "rb") as wf:
+        sr = wf.getframerate()
+        data = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
+    return np.ascontiguousarray(data.astype(np.float32) / np.float32(32768.0)), sr
+
+
+def rms_range(data, sr, a, b):
+    import numpy as np
+    a = max(0, int(a * sr))
+    b = min(len(data), int(b * sr))
+    if b <= a:
+        return 0.0
+    seg = data[a:b]
+    return float(np.sqrt(np.mean(seg * seg)))
+
+
+def density(data, sr, a, b, thresh=0.02):
+    import numpy as np
+    a = max(0, int(a * sr))
+    b = min(len(data), int(b * sr))
+    frame = max(1, sr // 20)
+    if b - a < frame:
+        return 0.0
+    n = ((b - a) // frame) * frame
+    seg = data[a:a + n].reshape(-1, frame)
+    r = np.sqrt(np.mean(seg * seg, axis=1))
+    return float(np.mean(r > thresh))
+
+
+def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_event=None):
+    """Download a public YouTube video using yt-dlp (only for owned/permitted content)."""
+    url = str(url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise ValueError("Please paste a valid http(s) YouTube URL.")
+    try:
+        import yt_dlp
+    except ImportError as e:
+        raise RuntimeError(
+            "YouTube import requires yt-dlp (not installed). "
+            "Install it with 'pip install yt-dlp' or drop a local video file."
+        ) from e
+
+    os.makedirs(out_dir, exist_ok=True)
+    ff = None
+    try:
+        ff = get_ffmpeg()
+    except Exception:
+        pass
+
+    final_files = []
+
+    def _hook(d):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Cancelled by user.")
+        st = d.get("status")
+        if st == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            done = d.get("downloaded_bytes") or 0
+            if total and progress_cb:
+                pct = min(99, int(done * 100 / total))
+                progress_cb(pct, f"Downloading video... {pct}%")
+        elif st == "finished":
+            fn = d.get("filename")
+            if fn:
+                final_files.append(fn)
+            if progress_cb:
+                progress_cb(99, "Finalizing MP4...")
+
+    opts = {
+        "format": "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "merge_output_format": "mp4",
+        "outtmpl": os.path.join(out_dir, "%(title).60s_%(id)s.%(ext)s"),
+        "restrictfilenames": True,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "progress_hooks": [_hook],
+    }
+    if ff:
+        opts["ffmpeg_location"] = os.path.dirname(ff)
+
+    logf(f"Downloading public video from URL: {url}")
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+        mp4 = os.path.splitext(path)[0] + ".mp4"
+        if os.path.isfile(mp4):
+            return mp4, info.get("title") or os.path.basename(mp4)
+        if os.path.isfile(path):
+            return path, info.get("title") or os.path.basename(path)
+        for fn in reversed(final_files):
+            if os.path.isfile(fn):
+                return fn, info.get("title") or os.path.basename(fn)
+    raise RuntimeError("Download finished but output video file could not be found.")
+
+
+# --------------------------------------------------------------------------- #
+# Transcription
+# --------------------------------------------------------------------------- #
+def transcribe(audio, sr, model_size, logf=print, use_vad=True, cancel_event=None,
+               language=None, time_offset=0.0, progress_cb=None):
+    from faster_whisper import WhisperModel
+    cpu_threads = max(1, min(4, os.cpu_count() or 1))
+    total_dur = len(audio) / float(sr) if sr else 0.0
+    if total_dur <= 0.0:
+        return [], {"language": language or "en", "language_probability": 0.0}
+
+    lang_arg = None if (not language or language == "auto") else language
+    logf(f"[1/4] Loading Whisper model '{model_size}' on CPU "
+         f"({cpu_threads} threads; first run downloads it, free)...")
+    if progress_cb:
+        progress_cb(12, f"Loading Whisper '{model_size}' model...")
+    compute_type = "int8"
+    try:
+        model = WhisperModel(model_size, device="cpu", compute_type=compute_type,
+                             cpu_threads=cpu_threads)
+    except Exception as e:
+        logf(f"      int8 load failed ({e}), retrying with float32...")
+        compute_type = "float32"
+        model = WhisperModel(model_size, device="cpu", compute_type=compute_type,
+                             cpu_threads=cpu_threads)
+
+    logf(f"[2/4] Transcribing {fmt_mmss(total_dur)} of audio "
+         f"(model='{model_size}', {compute_type}, word timestamps on)...")
+    if progress_cb:
+        progress_cb(20, "Running voice-activity detection...")
+
+    last_tick = [time.monotonic()]
+    started = time.monotonic()
+    stop_hb = threading.Event()
+    phase = ["VAD / initializing"]
+
+    def _heartbeat():
+        while not stop_hb.wait(15.0):
+            now = time.monotonic()
+            if now - last_tick[0] >= 14.0:
+                elapsed = int(now - started)
+                logf(f"      Still working ({phase[0]}, {fmt_mmss(elapsed)} elapsed) - "
+                     f"CPU transcription can take a few minutes; 'tiny' is fastest.")
+
+    hb = threading.Thread(target=_heartbeat, daemon=True)
+    hb.start()
+
+    meta = {"language": lang_arg or "?", "language_probability": 0.0, "duration_after_vad": total_dur}
+
+    def _run_once(vad_enabled):
+        phase[0] = "running VAD" if vad_enabled else "preparing audio"
+        last_tick[0] = time.monotonic()
+        if vad_enabled:
+            logf("      Running voice-activity detection (VAD)...")
+        else:
+            logf("      Transcribing without VAD filter...")
+
+        segments, info = model.transcribe(
+            audio,
+            language=lang_arg,
+            word_timestamps=True,
+            vad_filter=vad_enabled,
+            beam_size=1,
+            condition_on_previous_text=False,
+        )
+        lang = getattr(info, "language", "?")
+        prob = float(getattr(info, "language_probability", 0.0) or 0.0)
+        vad_dur = float(getattr(info, "duration_after_vad", total_dur) or 0.0)
+        meta["language"] = lang
+        meta["language_probability"] = prob
+        meta["duration_after_vad"] = vad_dur
+        logf(f"      Language: '{lang}' ({prob * 100:.0f}%) | "
+             f"speech audio: {fmt_mmss(vad_dur)} / {fmt_mmss(total_dur)}")
+        last_tick[0] = time.monotonic()
+        phase[0] = "decoding speech"
+
+        segs = []
+        last_log = time.monotonic()
+        off = float(time_offset or 0.0)
+        for s in segments:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            words = [
+                (float(w.start) + off, float(w.end) + off, w.word.strip())
+                for w in (s.words or [])
+                if (w.word or "").strip()
+            ]
+            end_local = float(s.end)
+            segs.append({
+                "start": float(s.start) + off,
+                "end": end_local + off,
+                "text": s.text.strip(),
+                "words": words,
+            })
+            now = time.monotonic()
+            last_tick[0] = now
+            if now - last_log >= 2.5 or len(segs) == 1:
+                pct_local = min(100, int((end_local / total_dur) * 100)) if total_dur > 0 else 0
+                logf(f"      Transcribing... {fmt_mmss(end_local)} / {fmt_mmss(total_dur)} "
+                     f"({pct_local}%) - {len(segs)} segment(s)")
+                if progress_cb:
+                    progress_cb(22 + int(pct_local * 0.65),
+                                f"Transcribing {fmt_mmss(end_local)} / {fmt_mmss(total_dur)} ({pct_local}%)")
+                last_log = now
+        return segs
+
+    try:
+        try:
+            segs = _run_once(use_vad)
+        except InterruptedError:
+            raise
+        except Exception as e:
+            if not use_vad:
+                raise
+            logf(f"      VAD transcription failed ({e}) - retrying without VAD filter...")
+            segs = _run_once(False)
+    finally:
+        stop_hb.set()
+
+    elapsed = int(time.monotonic() - started)
+    logf(f"      Transcription complete: {len(segs)} segment(s) in {fmt_mmss(elapsed)}.")
+    return segs, meta
+
+
+def fallback_segments(data, sr, time_offset=0.0):
+    """Energy-based pseudo-sentences when Whisper is unavailable or no speech detected."""
+    import numpy as np
+    step = max(1, int(sr * 0.5))
+    segs = []
+    n = (len(data) // step) * step
+    if n <= 0:
+        return segs
+    r = np.sqrt(np.mean(data[:n].reshape(-1, step) ** 2, axis=1))
+    thr = float(r.mean() * 0.8) + 1e-6
+    start = None
+    off = float(time_offset or 0.0)
+    for i, v in enumerate(r):
+        if v > thr and start is None:
+            start = i * 0.5
+        elif v <= thr and start is not None:
+            if i * 0.5 - start >= 2.0:
+                segs.append({"start": start + off, "end": i * 0.5 + off, "text": "", "words": []})
+            start = None
+    if start is not None:
+        segs.append({"start": start + off, "end": len(data) / sr + off, "text": "", "words": []})
+    return segs
+
+
+# --------------------------------------------------------------------------- #
+# Editorial Highlight Scoring (0-100) + Titles, Hooks, Reasons, Post Captions
+# --------------------------------------------------------------------------- #
+def _extract_topic_terms(topic_prompt):
+    if not topic_prompt:
+        return []
+    tokens = re.findall(r"[a-zA-Z0-9']{3,}", str(topic_prompt).lower())
+    return [t for t in dict.fromkeys(tokens) if t not in STOPWORDS]
+
+
+def _make_title(text, idx):
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return f"Highlight Clip #{idx}"
+    sents = re.split(r"(?<=[.!?])\s+", cleaned)
+    best = ""
+    for s in sents:
+        s_clean = s.strip(" ,;:-")
+        if 4 <= len(s_clean.split()) <= 14:
+            if HOOK_RE.search(s_clean) or "?" in s_clean:
+                best = s_clean
+                break
+            if not best:
+                best = s_clean
+    if not best:
+        words = cleaned.split()[:10]
+        best = " ".join(words)
+        if len(cleaned.split()) > 10:
+            best = best.rstrip(",;:-") + "..."
+    best = best[0].upper() + best[1:] if best else f"Highlight Clip #{idx}"
+    return best[:74].rstrip()
+
+
+def _make_hook(first_text):
+    cleaned = re.sub(r"\s+", " ", (first_text or "").strip())
+    if not cleaned:
+        return "High-energy moment"
+    first_sent = re.split(r"(?<=[.!?])\s+", cleaned)[0]
+    words = first_sent.split()
+    if len(words) > 12:
+        return " ".join(words[:12]).rstrip(",;:-") + "..."
+    return first_sent
+
+
+def _make_hashtags(text, topic_prompt="", limit=5):
+    words = re.findall(r"[a-zA-Z]{4,}", f"{topic_prompt} {text}".lower())
+    counts = Counter(w for w in words if w not in STOPWORDS)
+    tags = [f"#{w}" for w, _ in counts.most_common(limit)]
+    defaults = ["#shorts", "#reels", "#clips"]
+    for d in defaults:
+        if len(tags) < limit and d not in tags:
+            tags.append(d)
+    return tags[:limit]
+
+
+def _make_social_caption(title, hook, text, topic_prompt=""):
+    tags = " ".join(_make_hashtags(text, topic_prompt, limit=5))
+    body = title if title.lower() == hook.lower() else f"{title}\n\n{hook}"
+    return f"{body}\n\n{tags}".strip()
+
+
+def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset=0.0, max_results=15):
+    import numpy as np
+    global_rms = float(np.sqrt(np.mean(data * data))) + 1e-9 if len(data) else 1.0
+    topic_terms = _extract_topic_terms(topic_prompt)
+    off = float(time_offset or 0.0)
+    target_len = max(min_len, min(max_len, 40.0 if max_len >= 40 else (min_len + max_len) / 2.0))
+
+    cands = []
+    n = len(segs)
+    for i in range(n):
+        for j in range(i, n):
+            start_t = segs[i]["start"]
+            end_t = segs[j]["end"]
+            length = end_t - start_t
+            if length > max_len:
+                break
+            if length < min_len:
+                continue
+            text = " ".join(segs[k]["text"] for k in range(i, j + 1)).strip()
+            first_txt = segs[i]["text"]
+            last_txt = segs[j]["text"]
+            words_n = max(1, len(text.split()))
+            low_txt = text.lower()
+
+            hook_hits = len(HOOK_RE.findall(text))
+            hooks_score = min(3.0, hook_hits * 36.0 / words_n)
+            open_hook = 1.0 if (HOOK_RE.search(first_txt) or "?" in first_txt) else 0.0
+            payoff_hit = 0.85 if PAYOFF_RE.search(last_txt) else (0.35 if PAYOFF_RE.search(text) else 0.0)
+            q_bonus = 0.45 * min(3, text.count("?"))
+            numbers_hit = bool(re.search(r"(\$[\d,.]+|\b\d+[%kKmMbB]?\b)", text))
+            skip_penalty = 2.2 * len(SKIP_RE.findall(text))
+
+            topic_hits = [t for t in topic_terms if t in low_txt]
+            topic_bonus = min(3.0, len(topic_hits) * 1.15)
+
+            energy = min(2.0, rms_range(data, sr, start_t - off, end_t - off) / global_rms)
+            dens = density(data, sr, start_t - off, end_t - off)
+            len_bonus = math.exp(-((length - target_len) / max(12.0, target_len * 0.7)) ** 2)
+
+            # Penalize starting mid-thought ("so yeah", "and then", "like i said")
+            weak_open = 0.7 if re.match(r"^(so yeah|like i said|anyway|and uh|um |uh )", first_txt.strip(), re.I) else 0.0
+
+            raw = (
+                hooks_score
+                + 1.1 * open_hook
+                + payoff_hit
+                + q_bonus
+                + topic_bonus
+                + 0.85 * energy
+                + 0.65 * dens
+                + 1.0 * len_bonus
+                - skip_penalty
+                - weak_open
+            )
+
+            reasons = []
+            if topic_hits:
+                reasons.append(f"matches topic ({', '.join(topic_hits[:3])})")
+            if open_hook:
+                reasons.append("strong opening hook")
+            if numbers_hit:
+                reasons.append("concrete numbers/details")
+            if "?" in text:
+                reasons.append("engaging question")
+            if payoff_hit >= 0.7:
+                reasons.append("clear payoff at the close")
+            if energy >= 1.15:
+                reasons.append("high vocal energy")
+            if dens >= 0.75:
+                reasons.append("tight pacing")
+            if not reasons:
+                reasons.append("balanced pacing and clear speech")
+
+            # Clean breath padding on word edges
+            pad_start = max(off, start_t - 0.12)
+            pad_end = end_t + 0.15
+            cands.append({
+                "start": pad_start,
+                "end": pad_end,
+                "raw_score": raw,
+                "text": text,
+                "first_text": first_txt,
+                "reason": "Selected for " + ", ".join(reasons[:3]) + ".",
+            })
+
+    cands.sort(key=lambda c: -c["raw_score"])
+    picked = []
+    for c in cands:
+        bad = False
+        for p in picked:
+            ov = min(c["end"], p["end"]) - max(c["start"], p["start"])
+            if ov > 0.35 * min(c["end"] - c["start"], p["end"] - p["start"]):
+                bad = True
+                break
+        if not bad:
+            picked.append(c)
+        if len(picked) >= max_results:
+            break
+
+    # Calibrate raw scores into crisp 0-100 scores
+    results = []
+    for idx, c in enumerate(picked, 1):
+        # Sigmoid-like mapping keeping realistic editorial range (~45-96)
+        raw = c["raw_score"]
+        score_100 = int(round(max(25, min(98, 42 + 54 * (1.0 / (1.0 + math.exp(-(raw - 2.6) * 0.65)))))))
+        title = _make_title(c["text"], idx)
+        hook = _make_hook(c["first_text"])
+        results.append({
+            "id": f"clip_{idx}",
+            "rank": idx,
+            "start": round(float(c["start"]), 3),
+            "end": round(float(c["end"]), 3),
+            "score": score_100,
+            "title": title,
+            "hook": hook,
+            "reason": c["reason"],
+            "text": c["text"],
+            "social_caption": _make_social_caption(title, hook, c["text"], topic_prompt),
+        })
+    return results
+
+
+def collect_clip_words(segs, clip_start, clip_end):
+    """Extract editable word dicts [{'start', 'end', 'word', 'deleted'}] within a clip range."""
+    words = []
+    for s in segs:
+        if s["end"] < clip_start - 0.5 or s["start"] > clip_end + 0.5:
+            continue
+        if s.get("words"):
+            for ws, we, wt in s["words"]:
+                if we >= clip_start - 0.05 and ws <= clip_end + 0.05:
+                    wtxt = str(wt).strip()
+                    if wtxt:
+                        words.append({
+                            "start": round(float(ws), 3),
+                            "end": round(float(max(ws + 0.04, we)), 3),
+                            "word": wtxt,
+                            "deleted": False,
+                        })
+        elif s.get("text"):
+            toks = s["text"].split()
+            if toks:
+                span = max(0.1, s["end"] - s["start"])
+                step = span / len(toks)
+                for k, tok in enumerate(toks):
+                    ws = s["start"] + k * step
+                    we = ws + step
+                    if we >= clip_start and ws <= clip_end:
+                        words.append({
+                            "start": round(float(ws), 3),
+                            "end": round(float(we), 3),
+                            "word": tok,
+                            "deleted": False,
+                        })
+    return words
+
+
+# --------------------------------------------------------------------------- #
+# Pacing Timeline Planner (silence removal, filler removal, 3s hook teaser)
+# --------------------------------------------------------------------------- #
+def _subtract_intervals(intervals, cuts):
+    if not cuts:
+        return intervals
+    cuts_sorted = sorted((min(a, b), max(a, b)) for a, b in cuts if b > a)
+    out = list(intervals)
+    for ca, cb in cuts_sorted:
+        nxt = []
+        for a, b in out:
+            if cb <= a or ca >= b:
+                nxt.append((a, b))
+            else:
+                if ca > a:
+                    nxt.append((a, ca))
+                if cb < b:
+                    nxt.append((cb, b))
+        out = nxt
+    return out
+
+
+def _detect_silences_in_wav(wav_path, clip_start, clip_end, min_silence_s=0.65, wav_offset=0.0):
+    try:
+        import numpy as np
+        data, sr = read_wav_mono(wav_path)
+    except Exception:
+        return []
+    off = float(wav_offset or 0.0)
+    a_idx = max(0, int((clip_start - off) * sr))
+    b_idx = min(len(data), int((clip_end - off) * sr))
+    if b_idx - a_idx < int(sr * min_silence_s):
+        return []
+    seg = data[a_idx:b_idx]
+    hop = max(1, int(sr * 0.05))
+    n = (len(seg) // hop) * hop
+    if n <= 0:
+        return []
+    rms = np.sqrt(np.mean(seg[:n].reshape(-1, hop) ** 2, axis=1))
+    peak = float(np.percentile(rms, 90)) if len(rms) else 0.0
+    thr = max(0.008, peak * 0.14)
+    silences = []
+    cur = None
+    for i, v in enumerate(rms):
+        if v < thr and cur is None:
+            cur = i * 0.05
+        elif v >= thr and cur is not None:
+            dur = i * 0.05 - cur
+            if dur >= min_silence_s:
+                pad = 0.10
+                sa = clip_start + cur + pad
+                sb = clip_start + i * 0.05 - pad
+                if sb - sa >= 0.25:
+                    silences.append((sa, sb))
+            cur = None
+    return silences
+
+
+def _pick_hook_teaser(kept_intervals, words, clip_start, clip_end, teaser_len=3.0):
+    """Pick an exciting ~3s climax phrase not already right at the start."""
+    clip_dur = clip_end - clip_start
+    if clip_dur < 8.0 or not kept_intervals:
+        return None
+    active_words = [w for w in (words or []) if not w.get("deleted")]
+    min_t = clip_start + min(4.0, clip_dur * 0.25)
+    max_t = clip_end - 1.5
+    best = None
+    if len(active_words) >= 4:
+        best_score = -1.0
+        for i, wi in enumerate(active_words):
+            if wi["start"] < min_t or wi["start"] > max_t:
+                continue
+            j = i
+            while j + 1 < len(active_words) and (active_words[j + 1]["end"] - wi["start"]) <= teaser_len + 0.6:
+                j += 1
+            span = active_words[j]["end"] - wi["start"]
+            if span < 1.6:
+                continue
+            txt = " ".join(w["word"] for w in active_words[i:j + 1])
+            sc = len(HOOK_RE.findall(txt)) * 2.5 + txt.count("?") * 1.2 + txt.count("!") * 1.0
+            sc += 0.3 * (wi["start"] - clip_start) / max(1.0, clip_dur)
+            if sc > best_score:
+                best_score = sc
+                best = (max(clip_start, wi["start"] - 0.05), min(clip_end, active_words[j]["end"] + 0.08))
+    if best is None:
+        mid = clip_start + clip_dur * 0.55
+        best = (max(clip_start, mid - teaser_len / 2), min(clip_end, mid + teaser_len / 2))
+    return best if (best[1] - best[0]) >= 1.2 else None
+
+
+def build_edit_timeline(clip_start, clip_end, words=None, wav_path=None,
+                        remove_silences=False, silence_min_s=0.65,
+                        remove_fillers=False, hook_teaser=False, wav_offset=0.0):
+    """Build list of (src_start, src_end, dst_start, dst_end, is_teaser) segments."""
+    clip_start = float(clip_start)
+    clip_end = max(clip_start + 0.2, float(clip_end))
+    kept = [(clip_start, clip_end)]
+    cuts = []
+
+    if remove_silences and wav_path and os.path.isfile(wav_path):
+        cuts.extend(_detect_silences_in_wav(
+            wav_path, clip_start, clip_end, float(silence_min_s or 0.65), wav_offset=wav_offset
+        ))
+
+    if words:
+        for w in words:
+            clean_tok = re.sub(r"[^a-zA-Z']", "", str(w.get("word", "")).lower())
+            if w.get("deleted") or (remove_fillers and clean_tok in FILLER_WORDS):
+                wa = max(clip_start, float(w["start"]) + 0.01)
+                wb = min(clip_end, float(w["end"]) - 0.01)
+                if wb - wa >= 0.08:
+                    cuts.append((wa, wb))
+
+    if cuts:
+        kept = _subtract_intervals(kept, cuts)
+        # Drop tiny fragments and merge tiny gaps
+        kept = [(a, b) for a, b in kept if (b - a) >= 0.14]
+        merged = []
+        for a, b in kept:
+            if merged and (a - merged[-1][1]) < 0.09:
+                merged[-1] = (merged[-1][0], b)
+            else:
+                merged.append((a, b))
+        kept = merged
+        # Safety cap on jump-cut segments so FFmpeg filtergraph stays fast
+        while len(kept) > 36:
+            # Merge the two segments with the smallest gap between them
+            min_i = min(range(len(kept) - 1), key=lambda k: kept[k + 1][0] - kept[k][1])
+            kept[min_i] = (kept[min_i][0], kept[min_i + 1][1])
+            del kept[min_i + 1]
+        if not kept or sum(b - a for a, b in kept) < 0.5:
+            kept = [(clip_start, clip_end)]
+
+    raw_pieces = [(a, b, False) for a, b in kept]
+    if hook_teaser:
+        teaser = _pick_hook_teaser(kept, words, clip_start, clip_end, teaser_len=3.0)
+        if teaser:
+            raw_pieces.insert(0, (teaser[0], teaser[1], True))
+
+    timeline = []
+    cursor = 0.0
+    for sa, sb, is_teaser in raw_pieces:
+        dur = max(0.05, sb - sa)
+        timeline.append((round(sa, 3), round(sb, 3), round(cursor, 3), round(cursor + dur, 3), is_teaser))
+        cursor += dur
+    return timeline
+
+
+def remap_words_to_timeline(words, timeline):
+    """Map editable source-time word dicts onto the output timeline."""
+    out = []
+    if not words:
+        return out
+    active = [w for w in words if not w.get("deleted") and str(w.get("word", "")).strip()]
+    for sa, sb, da, db, is_teaser in timeline:
+        for w in active:
+            ws = float(w["start"])
+            we = float(w["end"])
+            mid = 0.5 * (ws + we)
+            if sa - 0.04 <= mid <= sb + 0.04:
+                nws = da + max(0.0, ws - sa)
+                nwe = da + min(sb - sa, max(ws - sa + 0.05, we - sa))
+                if nwe > nws:
+                    out.append((nws, nwe, str(w["word"]).strip(), is_teaser))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Captions: ASS (6 styles + off) & SRT
+# --------------------------------------------------------------------------- #
+def _ass_ts(t):
+    t = max(0.0, float(t))
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    s = t % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def _srt_ts(t):
+    t = max(0.0, float(t))
+    ms = int(round((t - int(t)) * 1000))
+    total = int(t)
+    if ms >= 1000:
+        ms -= 1000
+        total += 1
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ass_escape(txt):
+    return str(txt).replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}").replace("\n", " ")
+
+
+def _group_word_chunks(remapped_words, max_words=4, max_dur=2.2, max_gap=0.55):
+    chunks = []
+    cur = []
+    cur_start = None
+    cur_teaser = None
+    max_words = max(1, min(8, int(max_words or 4)))
+    for item in remapped_words:
+        if len(item) == 4:
+            ws, we, wt, is_t = item
+        else:
+            ws, we, wt = item
+            is_t = False
+        if cur and (
+            len(cur) >= max_words
+            or (we - cur_start) > max_dur
+            or (ws - cur[-1][1]) > max_gap
+            or is_t != cur_teaser
+        ):
+            chunks.append(cur)
+            cur = []
+            cur_start = None
+        if not cur:
+            cur_start = max(0.0, ws)
+            cur_teaser = is_t
+        cur.append((max(0.0, ws), max(0.0, we), str(wt).strip()))
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def build_ass(words, clip_start, clip_end, path, style="bold", brand_kit=None,
+              play_res=(1080, 1920), font_size=78, margin_v=300,
+              words_per_chunk=4, uppercase=True, already_remapped=False):
+    """Generate ASS subtitle file in one of 6 styles: bold, box, glow, karaoke, clean, pop."""
+    st = str(style or "bold").strip().lower()
+    if st == "off":
+        return 0
+    if st not in CAPTION_STYLES:
+        st = "bold"
+
+    kit = dict(DEFAULT_BRAND_KIT)
+    if brand_kit:
+        kit.update(brand_kit)
+
+    if already_remapped:
+        rel_words = list(words)
+    else:
+        rel_words = []
+        for item in words:
+            if isinstance(item, dict):
+                if item.get("deleted"):
+                    continue
+                ws, we, wt = float(item["start"]), float(item["end"]), item["word"]
+            else:
+                ws, we, wt = float(item[0]), float(item[1]), item[2]
+            ws -= clip_start
+            we -= clip_start
+            if ws < -0.05 or ws > (clip_end - clip_start):
+                continue
+            rel_words.append((max(0.0, ws), max(0.0, we), str(wt).strip(), False))
+
+    chunks = _group_word_chunks(rel_words, max_words=words_per_chunk)
+    if not chunks:
+        return 0
+
+    res_x, res_y = int(play_res[0]), int(play_res[1])
+    # Scale font & margin gracefully for 720p / 1:1 / 16:9
+    scale_f = min(res_x, res_y) / 1080.0
+    fs = max(24, int(round(int(font_size or 78) * scale_f)))
+    mv = max(36, int(round(int(margin_v or 300) * (res_y / 1920.0))))
+    font_name = str(kit.get("font_name") or "Arial Black").replace(",", " ")
+
+    prim = hex_to_ass(kit.get("primary_color", "#FFFFFF"), 0)
+    accent = hex_to_ass(kit.get("accent_color", "#FACC15"), 0)
+    box_bg = hex_to_ass(kit.get("box_color", "#111118"), 48)
+    black = "&H00000000"
+    shadow_col = "&H80000000"
+
+    bold_flag = -1
+    border_style = 1
+    outline = 6
+    shadow = 3
+    outline_col = black
+    back_col = shadow_col
+    spacing = 0
+
+    if st == "bold":
+        outline, shadow = 7, 3
+    elif st == "box":
+        border_style = 3
+        outline = max(10, int(round(16 * scale_f)))
+        shadow = 0
+        outline_col = box_bg
+        back_col = box_bg
+    elif st == "glow":
+        outline = max(4, int(round(6 * scale_f)))
+        shadow = 0
+        outline_col = hex_to_ass(kit.get("accent_color", "#FACC15"), 40)
+        back_col = "&H00000000"
+    elif st == "karaoke":
+        outline, shadow = 6, 2
+    elif st == "clean":
+        bold_flag = 0
+        outline = max(2, int(round(3 * scale_f)))
+        shadow = 2
+        fs = max(22, int(round(fs * 0.84)))
+    elif st == "pop":
+        outline, shadow = 7, 4
+        spacing = 1
+
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {res_x}\n"
+        f"PlayResY: {res_y}\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Cap,{font_name},{fs},{prim},{accent},{outline_col},{back_col},"
+        f"{bold_flag},0,0,0,100,100,{spacing},0,{border_style},{outline},{shadow},"
+        f"2,60,60,{mv},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    lines = [header]
+    use_upper = bool(uppercase) and st != "clean"
+    for idx, ch in enumerate(chunks):
+        a = ch[0][0]
+        b = ch[-1][1] + 0.14
+        if idx + 1 < len(chunks):
+            b = min(b, chunks[idx + 1][0][0])
+        if b <= a:
+            b = a + 0.35
+
+        if st in ("karaoke", "pop"):
+            # Per-word active highlight line for crisp TikTok/Reels rendering in libass
+            for wi, (ws, we, _wt) in enumerate(ch):
+                seg_a = a if wi == 0 else max(a, ws)
+                seg_b = ch[wi + 1][0] if (wi + 1 < len(ch)) else b
+                seg_b = max(seg_a + 0.04, min(b, seg_b))
+                parts = []
+                for k, (_kws, _kwe, kwt) in enumerate(ch):
+                    tok = _ass_escape(kwt.upper() if use_upper else kwt)
+                    if k == wi:
+                        if st == "pop":
+                            parts.append(f"{{\\c{accent}\\fscx110\\fscy110}}{tok}{{\\c{prim}\\fscx100\\fscy100}}")
+                        else:
+                            parts.append(f"{{\\c{accent}}}{tok}{{\\c{prim}}}")
+                    else:
+                        parts.append(tok)
+                lines.append(f"Dialogue: 0,{_ass_ts(seg_a)},{_ass_ts(seg_b)},Cap,,0,0,0,,{' '.join(parts)}\n")
+        else:
+            raw_txt = " ".join(w[2] for w in ch)
+            txt = _ass_escape(raw_txt.upper() if use_upper else raw_txt)
+            prefix = r"{\blur5}" if st == "glow" else ""
+            lines.append(f"Dialogue: 0,{_ass_ts(a)},{_ass_ts(b)},Cap,,0,0,0,,{prefix}{txt}\n")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(lines))
+    return len(chunks)
+
+
+def build_srt(remapped_words, path, words_per_chunk=5):
+    chunks = _group_word_chunks(remapped_words, max_words=words_per_chunk, max_dur=2.8)
+    lines = []
+    for idx, ch in enumerate(chunks, 1):
+        a = ch[0][0]
+        b = ch[-1][1] + 0.14
+        if idx < len(chunks):
+            b = min(b, chunks[idx][0][0])
+        if b <= a:
+            b = a + 0.35
+        txt = " ".join(w[2] for w in ch)
+        lines.append(f"{idx}\n{_srt_ts(a)} --> {_srt_ts(b)}\n{txt}\n\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(lines))
+    return len(chunks)
+
+
+def build_fcpxml(video_path, clip_title, timeline, out_path, src_size=(1920, 1080),
+                 src_dur=60.0, fps=30.0, hook_text=""):
+    """Export Premiere Pro / DaVinci Resolve compatible FCPXML v1.9 timeline."""
+    abs_src = os.path.abspath(video_path)
+    if sys.platform == "win32":
+        uri = "file:///" + urllib.parse.quote(abs_src.replace("\\", "/"), safe="/:")
+    else:
+        uri = "file://" + urllib.parse.quote(abs_src, safe="/")
+
+    fps_int = max(1, int(round(fps or 30.0)))
+    fdur = f"1/{fps_int}s"
+
+    def _rt(sec):
+        frames = max(0, int(round(float(sec) * fps_int)))
+        return f"{frames}/{fps_int}s"
+
+    total_out = timeline[-1][3] if timeline else 0.0
+    sw = max(2, int(src_size[0] or 1920))
+    sh = max(2, int(src_size[1] or 1080))
+    safe_title = xml_escape(str(clip_title or "ClipForge Clip"))
+    safe_name = xml_escape(os.path.basename(abs_src))
+
+    clip_nodes = []
+    for idx, (sa, sb, da, db, is_teaser) in enumerate(timeline, 1):
+        label = f"{clip_title} (Hook Teaser)" if is_teaser else f"{clip_title} #{idx}"
+        marker = ""
+        if idx == 1 and hook_text:
+            marker = f'\n                        <marker start="{_rt(sa)}" duration="{fdur}" value="{xml_escape(hook_text[:80])}"/>'
+        clip_nodes.append(
+            f'                    <asset-clip name="{xml_escape(label)}" ref="r2" '
+            f'offset="{_rt(da)}" start="{_rt(sa)}" duration="{_rt(max(0.05, sb - sa))}" '
+            f'tcFormat="NDF" audioRole="dialogue">{marker}</asset-clip>'
+        )
+
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE fcpxml>\n'
+        '<fcpxml version="1.9">\n'
+        '    <resources>\n'
+        f'        <format id="r1" name="FFVideoFormat{sh}p{fps_int}" '
+        f'frameDuration="{fdur}" width="{sw}" height="{sh}"/>\n'
+        f'        <asset id="r2" name="{safe_name}" start="0s" duration="{_rt(max(src_dur, total_out))}" '
+        f'hasVideo="1" hasAudio="1" format="r1">\n'
+        f'            <media-rep kind="original-media" src="{xml_escape(uri)}"/>\n'
+        '        </asset>\n'
+        '    </resources>\n'
+        '    <library>\n'
+        f'        <event name="ClipForge Exports">\n'
+        f'            <project name="{safe_title}">\n'
+        f'                <sequence format="r1" duration="{_rt(total_out)}" tcStart="0s" tcFormat="NDF">\n'
+        '                    <spine>\n'
+        + "\n".join(clip_nodes) + "\n"
+        '                    </spine>\n'
+        '                </sequence>\n'
+        '            </project>\n'
+        '        </event>\n'
+        '    </library>\n'
+        '</fcpxml>\n'
+    )
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(xml)
+    return out_path
+
+
+# --------------------------------------------------------------------------- #
+# Face & Active-Speaker Tracking
+# --------------------------------------------------------------------------- #
+def analyze_faces(inp, start, end):
+    """Sample clip frames and return dict with avg_x, multi_face, pair_x=(left, right), shots."""
+    info = {"avg_x": None, "multi_face": False, "pair_x": None, "shots": [], "frame_size": (0, 0)}
+    try:
+        import cv2
+        import numpy as np
+        cap = cv2.VideoCapture(inp)
+        cascade = cv2.CascadeClassifier(
+            os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+        if cascade.empty():
+            cap.release()
+            return info
+
+        dur = max(0.5, float(end) - float(start))
+        step = max(0.6, min(1.5, dur / 12.0))
+        prev_gray = None
+        xs = []
+        lefts, rights = [], []
+        multi_hits = 0
+        raw_shots = []
+        t = float(start)
+        samples = 0
+        while t < end and samples < 18:
+            cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            samples += 1
+            fh, fw = frame.shape[:2]
+            info["frame_size"] = (fw, fh)
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = cascade.detectMultiScale(gray, 1.15, 5, minSize=(48, 48))
+            if len(faces):
+                # Rank active speaker by lower-face motion if previous frame available, else size
+                best_face = None
+                best_act = -1.0
+                for (fx, fy, fbw, fbh) in faces:
+                    area_score = (fbw * fbh) / float(fw * fh + 1)
+                    motion_score = 0.0
+                    if prev_gray is not None and prev_gray.shape == gray.shape:
+                        my1 = fy + int(fbh * 0.55)
+                        my2 = min(fh, fy + fbh)
+                        mx1 = max(0, fx + int(fbw * 0.15))
+                        mx2 = min(fw, fx + int(fbw * 0.85))
+                        if my2 > my1 and mx2 > mx1:
+                            diff = cv2.absdiff(gray[my1:my2, mx1:mx2], prev_gray[my1:my2, mx1:mx2])
+                            motion_score = float(np.mean(diff)) / 40.0
+                    act = motion_score + area_score * 3.0
+                    if act > best_act:
+                        best_act = act
+                        best_face = (fx, fy, fbw, fbh)
+                cx = float(best_face[0] + best_face[2] / 2.0)
+                xs.append(cx)
+                raw_shots.append((t - float(start), cx))
+
+                if len(faces) >= 2:
+                    ordered = sorted(faces, key=lambda f: f[0] + f[2] / 2.0)
+                    lx = float(ordered[0][0] + ordered[0][2] / 2.0)
+                    rx = float(ordered[-1][0] + ordered[-1][2] / 2.0)
+                    crop_w = fh * 9.0 / 16.0
+                    if (rx - lx) > crop_w * 0.72:
+                        multi_hits += 1
+                        lefts.append(lx)
+                        rights.append(rx)
+            prev_gray = gray
+            t += step
+        cap.release()
+
+        if xs:
+            info["avg_x"] = sum(xs) / len(xs)
+        if multi_hits >= 2 and lefts and rights:
+            info["multi_face"] = True
+            info["pair_x"] = (sum(lefts) / len(lefts), sum(rights) / len(rights))
+        # Consolidate active-speaker positions into clean camera cuts (hold >= 2.0s)
+        if raw_shots:
+            fw = info["frame_size"][0] or 1920
+            shots = [(0.0, raw_shots[0][1])]
+            for st_t, sx in raw_shots[1:]:
+                last_t, last_x = shots[-1]
+                if abs(sx - last_x) > fw * 0.14 and (st_t - last_t) >= 2.0:
+                    shots.append((round(st_t, 2), round(sx, 1)))
+            info["shots"] = shots[:10]
+    except Exception:
+        pass
+    return info
+
+
+def detect_face_x(inp, start, end):
+    return analyze_faces(inp, start, end).get("avg_x")
+
+
+# --------------------------------------------------------------------------- #
+# FFmpeg Filtergraph Builders
+# --------------------------------------------------------------------------- #
+def build_fit_blur_filter(ass_basename=None, target_w=1080, target_h=1920, in_label="0:v", out_label="vout"):
+    """Build an FFmpeg filter_complex chain that fits the full frame over a blurred backdrop."""
+    bw = max(64, (target_w // 4) & ~1)
+    bh = max(64, (target_h // 4) & ~1)
+    tail = f",ass='{ass_basename}'" if ass_basename else ""
+    return (
+        f"[{in_label}]split=2[bg][fg];"
+        f"[bg]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+        f"crop={target_w}:{target_h},"
+        f"scale={bw}:{bh}:flags=bilinear,"
+        "gblur=sigma=12,"
+        "eq=brightness=-0.08:saturation=0.92,"
+        f"scale={target_w}:{target_h}:flags=bilinear,setsar=1[bg_out];"
+        f"[fg]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+        "setsar=1[fg_out];"
+        f"[bg_out][fg_out]overlay=(W-w)/2:(H-h)/2:shortest=1{tail},format=yuv420p[{out_label}]"
+    )
+
+
+def _crop_x_expr(center_px, crop_w_expr, offset=0.0):
+    """Build clamped FFmpeg crop X expression incorporating user drag offset (-1..+1)."""
+    off = max(-1.0, min(1.0, float(offset or 0.0)))
+    if center_px is not None:
+        base = f"{center_px:.1f}-({crop_w_expr})/2"
+        if abs(off) > 0.005:
+            base = f"({base})+({off:.3f})*(iw-({crop_w_expr}))/2"
+        return f"clip({base},0,iw-({crop_w_expr}))"
+    if abs(off) > 0.005:
+        return f"clip((iw-({crop_w_expr}))/2+({off:.3f})*(iw-({crop_w_expr}))/2,0,iw-({crop_w_expr}))"
+    return f"(iw-({crop_w_expr}))/2"
+
+
+def _step_x_expr(shots, crop_w_expr, offset=0.0):
+    if not shots or len(shots) == 1:
+        cx = shots[0][1] if shots else None
+        return _crop_x_expr(cx, crop_w_expr, offset)
+    expr = _crop_x_expr(shots[-1][1], crop_w_expr, offset)
+    for idx in range(len(shots) - 2, -1, -1):
+        cut_t = shots[idx + 1][0]
+        cur_expr = _crop_x_expr(shots[idx][1], crop_w_expr, offset)
+        expr = f"if(lt(t,{cut_t:.2f}),{cur_expr},{expr})"
+    return expr
+
+
+def _build_reframe_chain(in_label, out_label, mode, target_w, target_h, src_size,
+                         face_info=None, crop_offset=0.0, cam_corner="bottom-right"):
+    sw, sh = src_size if src_size else (0, 0)
+    target_ar = target_w / float(target_h)
+    src_ar = (sw / float(sh)) if (sw > 0 and sh > 0) else 0.0
+    already_match = src_ar > 0 and abs(src_ar - target_ar) <= 0.025
+    fi = face_info or {}
+
+    if mode == "original":
+        return f"[{in_label}]scale={target_w}:{target_h}:flags=lanczos,setsar=1[{out_label}]"
+
+    if mode == "fit+blur":
+        if already_match:
+            return f"[{in_label}]scale={target_w}:{target_h}:flags=lanczos,setsar=1[{out_label}]"
+        return build_fit_blur_filter(None, target_w, target_h, in_label=in_label, out_label=out_label)
+
+    if mode == "split-screen":
+        pair = fi.get("pair_x")
+        if target_h >= target_w:
+            half_h = (target_h // 2) & ~1
+            half_ar = target_w / float(half_h)
+            cw = f"min(iw,ih*{half_ar:.5f})"
+            if pair:
+                lx, rx = pair[0], pair[1]
+                x1 = _crop_x_expr(lx, cw, crop_offset * 0.5)
+                x2 = _crop_x_expr(rx, cw, crop_offset * 0.5)
+            else:
+                x1 = f"clip(iw*0.26-({cw})/2,0,iw-({cw}))"
+                x2 = f"clip(iw*0.74-({cw})/2,0,iw-({cw}))"
+            return (
+                f"[{in_label}]split=2[sp_t][sp_b];"
+                f"[sp_t]crop=w='{cw}':h=ih:x='{x1}':y=0,scale={target_w}:{half_h}:flags=lanczos,setsar=1[sp_t2];"
+                f"[sp_b]crop=w='{cw}':h=ih:x='{x2}':y=0,scale={target_w}:{target_h - half_h}:flags=lanczos,setsar=1[sp_b2];"
+                f"[sp_t2][sp_b2]vstack=inputs=2[{out_label}]"
+            )
+        else:
+            half_w = (target_w // 2) & ~1
+            return (
+                f"[{in_label}]scale={target_w}:{target_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={target_w}:{target_h},setsar=1[{out_label}]"
+            )
+
+    if mode == "screen-cam":
+        corner = str(cam_corner or "bottom-right").lower()
+        cx = "iw*0.66" if "right" in corner else "0"
+        cy = "ih*0.60" if "bottom" in corner else "0"
+        if target_h >= target_w:
+            top_h = int(round(target_h * 0.62)) & ~1
+            bot_h = target_h - top_h
+            bw = max(64, (target_w // 4) & ~1)
+            bh = max(64, (top_h // 4) & ~1)
+            return (
+                f"[{in_label}]split=3[sc_bg][sc_fg][sc_cam];"
+                f"[sc_bg]scale={target_w}:{top_h}:force_original_aspect_ratio=increase:flags=bilinear,"
+                f"crop={target_w}:{top_h},scale={bw}:{bh}:flags=bilinear,gblur=sigma=10,"
+                f"eq=brightness=-0.10,scale={target_w}:{top_h}:flags=bilinear,setsar=1[sc_bg2];"
+                f"[sc_fg]scale={target_w}:{top_h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[sc_fg2];"
+                f"[sc_bg2][sc_fg2]overlay=(W-w)/2:(H-h)/2[sc_top];"
+                f"[sc_cam]crop=w='iw*0.34':h='ih*0.40':x='{cx}':y='{cy}',"
+                f"scale={target_w}:{bot_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={target_w}:{bot_h},setsar=1[sc_bot];"
+                f"[sc_top][sc_bot]vstack=inputs=2[{out_label}]"
+            )
+        else:
+            return build_fit_blur_filter(None, target_w, target_h, in_label=in_label, out_label=out_label)
+
+    # Crop-to-fill modes: active-speaker, smart-crop, center-crop
+    if already_match and abs(float(crop_offset or 0.0)) < 0.005:
+        return f"[{in_label}]scale={target_w}:{target_h}:flags=lanczos,setsar=1[{out_label}]"
+
+    cw = f"min(iw,ih*{target_ar:.5f})"
+    ch = f"min(ih,iw/{target_ar:.5f})"
+    if mode == "active-speaker" and fi.get("shots"):
+        x_expr = _step_x_expr(fi["shots"], cw, crop_offset)
+    elif mode == "smart-crop" and fi.get("avg_x") is not None:
+        x_expr = _crop_x_expr(fi["avg_x"], cw, crop_offset)
+    else:
+        x_expr = _crop_x_expr(None, cw, crop_offset)
+    return (
+        f"[{in_label}]crop=w='{cw}':h='{ch}':x='{x_expr}':y='(ih-({ch}))/2',"
+        f"scale={target_w}:{target_h}:flags=lanczos,setsar=1[{out_label}]"
+    )
+
+
+def _logo_overlay_pos(position, margin=36):
+    p = str(position or "top-right").lower()
+    if p == "top-left":
+        return f"{margin}:{margin}"
+    if p == "bottom-left":
+        return f"{margin}:H-h-{margin}"
+    if p == "bottom-right":
+        return f"W-w-{margin}:H-h-{margin}"
+    return f"W-w-{margin}:{margin}"
+
+
+# --------------------------------------------------------------------------- #
+# Render & Export
+# --------------------------------------------------------------------------- #
+def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
+                ass_path=None, logf=print, reframe=None, src_size=None,
+                settings=None, brand_kit=None, timeline=None, has_audio=True):
+    """Render a single clip to H.264/AAC MP4 with all reframe, pacing, caption & brand options."""
+    ff = get_ffmpeg()
+    cfg = dict(DEFAULT_CLIP_SETTINGS)
+    if settings:
+        cfg.update(settings)
+    mode = normalize_reframe(reframe if reframe is not None else cfg.get("reframe"),
+                             vertical=vertical, smart_crop=smart_crop)
+    aspect = cfg.get("aspect", "9:16")
+    quality = cfg.get("quality", "1080p")
+    crop_offset = float(cfg.get("crop_offset", 0.0) or 0.0)
+    cam_corner = cfg.get("cam_corner", "bottom-right")
+    punch_zoom = bool(cfg.get("punch_zoom", False))
+    loudnorm = bool(cfg.get("loudnorm", True))
+
+    kit = dict(DEFAULT_BRAND_KIT)
+    if brand_kit:
+        kit.update(brand_kit)
+    logo_path = kit.get("logo_path") or ""
+    use_logo = bool(logo_path and os.path.isfile(logo_path))
+
+    if not src_size:
+        _d, sw, sh = probe(inp)
+        src_size = (sw, sh)
+    sw, sh = src_size
+    target_w, target_h = get_target_size(aspect, quality, src_size, mode)
+    target_ar = target_w / float(target_h)
+    already_match = sw > 0 and sh > 0 and abs((sw / float(sh)) - target_ar) <= 0.025
+
+    face_info = {}
+    effective_mode = mode
+    if mode == "auto":
+        if already_match:
+            effective_mode = "center-crop"
+            logf(f"      reframe: auto -> already {aspect}")
+        else:
+            face_info = analyze_faces(inp, start, end)
+            if face_info.get("multi_face"):
+                effective_mode = "split-screen" if aspect == "9:16" else "fit+blur"
+                logf(f"      reframe: auto -> {effective_mode} (wide multi-speaker shot)")
+            elif face_info.get("avg_x") is None:
+                effective_mode = "fit+blur"
+                logf("      reframe: auto -> fit+blur (no single face detected)")
+            elif len(face_info.get("shots", [])) > 1:
+                effective_mode = "active-speaker"
+                logf(f"      reframe: auto -> active-speaker ({len(face_info['shots'])} camera cuts)")
+            else:
+                effective_mode = "smart-crop"
+                logf(f"      reframe: auto -> face crop (x={face_info['avg_x']:.0f})")
+    elif mode in ("active-speaker", "smart-crop", "split-screen") and not already_match:
+        face_info = analyze_faces(inp, start, end)
+        logf(f"      reframe: {mode} ({target_w}x{target_h})")
+    elif mode == "fit+blur":
+        if already_match:
+            logf(f"      reframe: source already {aspect} (scaling cleanly)")
+        else:
+            logf(f"      reframe: fit+blur ({target_w}x{target_h})")
+    else:
+        logf(f"      reframe: {mode} ({target_w}x{target_h})")
+
+    # Build timeline (single span vs multi-segment jump-cuts / hook teaser)
+    if not timeline:
+        timeline = [(float(start), float(end), 0.0, max(0.1, float(end) - float(start)), False)]
+    multi_seg = len(timeline) > 1 or abs(timeline[0][0] - float(start)) > 0.05 or abs(timeline[0][1] - float(end)) > 0.05
+
+    cwd = os.path.dirname(os.path.abspath(ass_path)) if ass_path else None
+    ass_name = os.path.basename(ass_path) if ass_path else None
+
+    min_src = min(seg[0] for seg in timeline)
+    max_src = max(seg[1] for seg in timeline)
+    cmd = [ff, "-y", "-ss", f"{min_src:.3f}", "-to", f"{max_src:.3f}", "-i", os.path.abspath(inp)]
+    if use_logo:
+        cmd += ["-i", os.path.abspath(logo_path)]
+
+    fc_parts = []
+    v_cur = "0:v"
+    a_cur = "0:a?"
+
+    if multi_seg:
+        n = len(timeline)
+        v_refs, a_refs = [], []
+        for idx, (sa, sb, _da, _db, _it) in enumerate(timeline):
+            rs = max(0.0, sa - min_src)
+            re_ = max(rs + 0.05, sb - min_src)
+            fc_parts.append(f"[0:v]trim=start={rs:.3f}:end={re_:.3f},setpts=PTS-STARTPTS[cv{idx}]")
+            v_refs.append(f"[cv{idx}]")
+            if has_audio:
+                fc_parts.append(f"[0:a]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS[ca{idx}]")
+                a_refs.append(f"[ca{idx}]")
+        if has_audio:
+            interleaved = "".join(v_refs[k] + a_refs[k] for k in range(n))
+            fc_parts.append(f"{interleaved}concat=n={n}:v=1:a=1[v_cat][a_cat]")
+            v_cur, a_cur = "v_cat", "[a_cat]"
+        else:
+            fc_parts.append(f"{''.join(v_refs)}concat=n={n}:v=1:a=0[v_cat]")
+            v_cur = "v_cat"
+
+    # Reframe stage
+    fc_parts.append(_build_reframe_chain(
+        v_cur, "v_ref", effective_mode, target_w, target_h, src_size,
+        face_info=face_info, crop_offset=crop_offset, cam_corner=cam_corner,
+    ))
+    v_cur = "v_ref"
+
+    # Optional subtle smart punch-in zoom (alternates 1.00x / 1.07x every 4s)
+    if punch_zoom:
+        fc_parts.append(
+            f"[{v_cur}]scale=w='trunc({target_w}*(1+0.07*gt(mod(t,8),4))/2)*2':"
+            f"h='trunc({target_h}*(1+0.07*gt(mod(t,8),4))/2)*2':eval=frame:flags=bilinear,"
+            f"crop={target_w}:{target_h}:(iw-{target_w})/2:(ih-{target_h})/2,setsar=1[v_zm]"
+        )
+        v_cur = "v_zm"
+
+    # Optional Brand Kit logo overlay
+    if use_logo:
+        lw = max(32, int(round(target_w * float(kit.get("logo_size_pct", 14)) / 100.0)) & ~1)
+        alpha = max(0.1, min(1.0, float(kit.get("logo_opacity", 0.9))))
+        pos = _logo_overlay_pos(kit.get("logo_position", "top-right"),
+                                margin=max(18, int(round(target_w * 0.033))))
+        fc_parts.append(f"[1:v]scale={lw}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={alpha:.2f}[lg]")
+        fc_parts.append(f"[{v_cur}][lg]overlay={pos}[v_lg]")
+        v_cur = "v_lg"
+
+    # Burned-in ASS captions + pixel format
+    ass_part = f",ass='{ass_name}'" if ass_name else ""
+    fc_parts.append(f"[{v_cur}]setsar=1{ass_part},format=yuv420p[vout]")
+
+    # Audio loudness leveling (EBU R128 -14 LUFS for short-form platforms)
+    if has_audio and loudnorm:
+        src_a = "a_cat" if multi_seg else "0:a"
+        fc_parts.append(f"[{src_a}]loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+        a_cur = "[aout]"
+
+    cmd += ["-filter_complex", ";".join(fc_parts), "-map", "[vout]"]
+    if has_audio:
+        cmd += ["-map", a_cur]
+    else:
+        cmd += ["-an"]
+
+    cmd += [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    ]
+    if has_audio:
+        cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
+    cmd += ["-movflags", "+faststart", os.path.abspath(out)]
+
+    r = subprocess.run(cmd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", cwd=cwd)
+    if r.returncode != 0:
+        # Retry once without audio if input lacked an audio stream
+        if has_audio and ("matches no streams" in (r.stderr or "") or "Invalid file index" in (r.stderr or "")):
+            return render_clip(inp, start, end, out, vertical=vertical, smart_crop=smart_crop,
+                               ass_path=ass_path, logf=logf, reframe=reframe, src_size=src_size,
+                               settings=settings, brand_kit=brand_kit, timeline=timeline, has_audio=False)
+        logf("ffmpeg failed:\n" + (r.stderr or "")[-1500:])
+        return False
+    return True
+
+
+def export_clip_bundle(video_path, clip, outdir, settings=None, brand_kit=None,
+                       wav_path=None, wav_offset=0.0, src_size=None, src_dur=None, fps=None, logf=print):
+    """Export MP4 + optional .srt, .fcpxml, and .txt social post caption for one clip."""
+    os.makedirs(outdir, exist_ok=True)
+    cfg = dict(DEFAULT_CLIP_SETTINGS)
+    if settings:
+        cfg.update(settings)
+    if clip.get("settings"):
+        cfg.update(clip["settings"])
+    kit = load_brand_kit()
+    if brand_kit:
+        kit.update(brand_kit)
+
+    if not src_size or src_dur is None:
+        d, w, h = probe(video_path)
+        src_size = src_size or (w, h)
+        src_dur = d if src_dur is None else src_dur
+    fps = fps or probe_fps(video_path)
+
+    start = float(clip["start"])
+    end = max(start + 0.3, float(clip["end"]))
+    words = clip.get("words") or []
+
+    timeline = build_edit_timeline(
+        start, end, words=words, wav_path=wav_path,
+        remove_silences=bool(cfg.get("remove_silences", False)),
+        silence_min_s=float(cfg.get("silence_min_s", 0.65) or 0.65),
+        remove_fillers=bool(cfg.get("remove_fillers", False)),
+        hook_teaser=bool(cfg.get("hook_teaser", False)),
+        wav_offset=wav_offset,
+    )
+    remapped = remap_words_to_timeline(words, timeline)
+
+    stem = sanitize_filename(os.path.splitext(os.path.basename(video_path))[0], "video")
+    slug = sanitize_filename(clip.get("title") or clip.get("id") or "clip", "clip")[:32]
+    rank = clip.get("rank", 1)
+    out_dur = int(round(timeline[-1][3])) if timeline else int(round(end - start))
+    base = f"{stem}_clip{rank:02d}_{int(start)}s_{out_dur}s_{slug}"
+    mp4_path = os.path.join(outdir, base + ".mp4")
+
+    mode = normalize_reframe(cfg.get("reframe", "fit+blur"))
+    target_w, target_h = get_target_size(cfg.get("aspect", "9:16"), cfg.get("quality", "1080p"), src_size, mode)
+
+    tmpdir = tempfile.mkdtemp(prefix="clipforge_exp_")
+    files = {}
+    try:
+        ass_path = None
+        cap_style = str(cfg.get("caption_style", "bold")).lower()
+        if cap_style != "off" and remapped:
+            ass_path = os.path.join(tmpdir, "captions.ass")
+            build_ass(
+                remapped, 0.0, timeline[-1][3], ass_path,
+                style=cap_style, brand_kit=kit,
+                play_res=(target_w, target_h),
+                font_size=cfg.get("font_size", 78),
+                margin_v=cfg.get("margin_v", 300),
+                words_per_chunk=cfg.get("words_per_chunk", 4),
+                uppercase=cfg.get("uppercase", True),
+                already_remapped=True,
+            )
+
+        ok = render_clip(
+            video_path, start, end, mp4_path,
+            ass_path=ass_path, logf=logf, reframe=mode,
+            src_size=src_size, settings=cfg, brand_kit=kit,
+            timeline=timeline,
+        )
+        if not ok:
+            raise RuntimeError(f"Failed rendering {os.path.basename(mp4_path)}")
+        files["mp4"] = mp4_path
+
+        if cfg.get("export_srt", True) and remapped:
+            srt_path = os.path.join(outdir, base + ".srt")
+            build_srt(remapped, srt_path, words_per_chunk=max(4, int(cfg.get("words_per_chunk", 4))))
+            files["srt"] = srt_path
+
+        if cfg.get("export_xml", False):
+            xml_path = os.path.join(outdir, base + ".fcpxml")
+            build_fcpxml(video_path, clip.get("title") or base, timeline, xml_path,
+                         src_size=src_size, src_dur=src_dur, fps=fps,
+                         hook_text=clip.get("hook", ""))
+            files["xml"] = xml_path
+
+        if cfg.get("export_caption_txt", True):
+            txt_path = os.path.join(outdir, base + "_post.txt")
+            post = clip.get("social_caption") or _make_social_caption(
+                clip.get("title", base), clip.get("hook", ""), clip.get("text", "")
+            )
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write(post + "\n")
+            files["caption_txt"] = txt_path
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return {"files": files, "duration": round(timeline[-1][3], 2), "segments": len(timeline)}
+
+
+# --------------------------------------------------------------------------- #
+# Full Analysis Project Builder (for Studio UI & CLI)
+# --------------------------------------------------------------------------- #
+def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
+                  language="auto", topic_prompt="", range_start=None, range_end=None,
+                  use_vad=True, logf=print, progress_cb=None, cancel_event=None,
+                  default_settings=None, work_dir=None):
+    """Analyze a video file and return a full Studio project dict (keeps wav for silence removal)."""
+    if not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Video not found: {video_path}")
+    dur, w, h = probe(video_path)
+    fps = probe_fps(video_path)
+    rs = max(0.0, float(range_start)) if (range_start not in (None, "")) else 0.0
+    re_ = min(dur, float(range_end)) if (range_end not in (None, "") and float(range_end) > 0) else dur
+    if re_ <= rs:
+        rs, re_ = 0.0, dur
+    span = max(0.1, re_ - rs)
+    logf(f"Input: {video_path} ({fmt_mmss(dur)}, {w}x{h}, {fps:.2f} fps)")
+    if rs > 0 or re_ < dur - 0.5:
+        logf(f"Analyzing selected range: {fmt_mmss(rs)} -> {fmt_mmss(re_)} ({fmt_mmss(span)})")
+
+    if span < min_len:
+        logf("Range shorter than min clip length - exporting full range as one clip.")
+        clips = 1
+        min_len = max(2.0, span * 0.85)
+
+    work_dir = work_dir or tempfile.mkdtemp(prefix="clipforge_proj_")
+    os.makedirs(work_dir, exist_ok=True)
+    wav_path = os.path.join(work_dir, "audio16k.wav")
+
+    if progress_cb:
+        progress_cb(5, "Extracting 16 kHz mono audio...")
+    logf("Extracting 16 kHz mono audio...")
+    extract_audio_wav(video_path, wav_path,
+                      range_start=rs if rs > 0 else None,
+                      range_end=re_ if re_ < dur - 0.5 else None)
+    data, sr = read_wav_mono(wav_path)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Cancelled by user.")
+
+    segs = []
+    meta = {"language": language or "auto", "language_probability": 0.0}
+    used_whisper = True
+    try:
+        segs, meta = transcribe(
+            data, sr, model, logf=logf, use_vad=use_vad,
+            cancel_event=cancel_event, language=language,
+            time_offset=rs, progress_cb=progress_cb,
+        )
+    except InterruptedError:
+        raise
+    except Exception as e:
+        logf(f"Whisper unavailable ({e}) - falling back to speech-energy scoring, no captions.")
+        used_whisper = False
+
+    if not segs:
+        logf("No speech detected - cutting by speech energy instead.")
+        used_whisper = False
+        segs = fallback_segments(data, sr, time_offset=rs)
+
+    if progress_cb:
+        progress_cb(90, "Scoring & ranking viral moments...")
+    logf("Scoring candidate moments (hook, payoff, numbers, questions, vocal energy)...")
+    cands = score_windows(
+        segs, data, sr,
+        min(min_len, max(2.0, span)),
+        max(min_len + 15, max_len),
+        topic_prompt=topic_prompt,
+        time_offset=rs,
+        max_results=max(1, min(15, int(clips or 6))),
+    )
+    if not cands:
+        end_fb = min(re_, rs + max_len)
+        cands = [{
+            "id": "clip_1",
+            "rank": 1,
+            "start": round(rs, 3),
+            "end": round(end_fb, 3),
+            "score": 60,
+            "title": os.path.splitext(os.path.basename(video_path))[0][:60],
+            "hook": "Full video segment",
+            "reason": "Default segment (video shorter than target window).",
+            "text": " ".join(s["text"] for s in segs).strip(),
+            "social_caption": _make_social_caption(
+                os.path.splitext(os.path.basename(video_path))[0], "", "", topic_prompt
+            ),
+        }]
+
+    base_cfg = dict(DEFAULT_CLIP_SETTINGS)
+    if default_settings:
+        base_cfg.update(default_settings)
+    if not used_whisper:
+        base_cfg["caption_style"] = "off"
+
+    thumbs_dir = os.path.join(work_dir, "thumbs")
+    os.makedirs(thumbs_dir, exist_ok=True)
+    for c in cands:
+        c["words"] = collect_clip_words(segs, c["start"], c["end"])
+        c["settings"] = dict(base_cfg)
+        mid_t = c["start"] + min(2.0, (c["end"] - c["start"]) * 0.25)
+        tjpg = os.path.join(thumbs_dir, f"{c['id']}.jpg")
+        extract_thumbnail(video_path, mid_t, tjpg, width=420)
+        c["thumb_path"] = tjpg if os.path.isfile(tjpg) else ""
+
+    if progress_cb:
+        progress_cb(100, f"Found {len(cands)} ranked clip(s).")
+    logf(f"Found {len(cands)} ranked clip(s).")
+
+    return {
+        "video_path": os.path.abspath(video_path),
+        "video_name": os.path.basename(video_path),
+        "duration": round(dur, 3),
+        "width": w,
+        "height": h,
+        "fps": round(fps, 3),
+        "language": meta.get("language", "?"),
+        "language_probability": round(float(meta.get("language_probability", 0.0)), 3),
+        "model": model,
+        "topic_prompt": topic_prompt or "",
+        "used_whisper": used_whisper,
+        "work_dir": work_dir,
+        "wav_path": wav_path,
+        "range_start": round(rs, 3),
+        "range_end": round(re_, 3),
+        "segments": [
+            {
+                "start": round(s["start"], 3),
+                "end": round(s["end"], 3),
+                "text": s["text"],
+                "words": [{"start": round(ws, 3), "end": round(we, 3), "word": wt} for ws, we, wt in s.get("words", [])],
+            }
+            for s in segs
+        ],
+        "clips": cands,
+    }
+
+
+def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
+                 captions=True, vertical=True, smart_crop=True, logf=print,
+                 use_vad=True, cancel_event=None, reframe=None,
+                 aspect="9:16", caption_style="bold", language="auto",
+                 topic_prompt="", range_start=None, range_end=None,
+                 remove_silences=False, remove_fillers=False,
+                 punch_zoom=False, hook_teaser=False, loudnorm=True,
+                 quality="1080p", export_srt=True, export_xml=False,
+                 export_caption_txt=True, cam_corner="bottom-right",
+                 crop_offset=0.0):
+    """End-to-end headless CLI pipeline (backward-compatible signature)."""
+    os.makedirs(outdir, exist_ok=True)
+    mode = normalize_reframe(reframe, vertical=vertical, smart_crop=smart_crop)
+    cap_st = "off" if not captions else str(caption_style or "bold").lower()
+    cfg = dict(DEFAULT_CLIP_SETTINGS)
+    cfg.update({
+        "aspect": aspect,
+        "reframe": mode,
+        "crop_offset": float(crop_offset or 0.0),
+        "cam_corner": cam_corner,
+        "caption_style": cap_st,
+        "remove_silences": bool(remove_silences),
+        "remove_fillers": bool(remove_fillers),
+        "punch_zoom": bool(punch_zoom),
+        "hook_teaser": bool(hook_teaser),
+        "loudnorm": bool(loudnorm),
+        "quality": quality,
+        "export_srt": bool(export_srt),
+        "export_xml": bool(export_xml),
+        "export_caption_txt": bool(export_caption_txt),
+    })
+
+    work_dir = tempfile.mkdtemp(prefix="clipforge_cli_")
+    try:
+        proj = analyze_video(
+            inp, model=model, clips=clips, min_len=min_len, max_len=max_len,
+            language=language, topic_prompt=topic_prompt,
+            range_start=range_start, range_end=range_end,
+            use_vad=use_vad, logf=logf, cancel_event=cancel_event,
+            default_settings=cfg, work_dir=work_dir,
+        )
+        ordered = sorted(proj["clips"], key=lambda c: c["start"])
+        made = []
+        kit = load_brand_kit()
+        for i, c in enumerate(ordered, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            logf(f"[3/4] Rendering clip {i}/{len(ordered)}  {c['start']:.1f}s -> {c['end']:.1f}s  "
+                 f"(score {c['score']}/100)  \"{c['title']}\"")
+            res = export_clip_bundle(
+                inp, c, outdir, settings=cfg, brand_kit=kit,
+                wav_path=proj["wav_path"],
+                wav_offset=proj.get("range_start", 0.0),
+                src_size=(proj["width"], proj["height"]),
+                src_dur=proj["duration"],
+                fps=proj["fps"],
+                logf=logf,
+            )
+            mp4 = res["files"].get("mp4")
+            if mp4:
+                made.append(mp4)
+                extras = [k.upper() for k in res["files"] if k != "mp4"]
+                extra_s = f" (+ {', '.join(extras)})" if extras else ""
+                logf(f"      saved {mp4}{extra_s}")
+        logf(f"[4/4] Done. {len(made)} clip(s) in {outdir}")
+        return made
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)

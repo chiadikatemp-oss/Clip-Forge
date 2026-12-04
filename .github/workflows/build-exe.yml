@@ -15,7 +15,8 @@ jobs:
       - name: Smoke test ClipForge.exe
         shell: python
         run: |
-          import hashlib, os, subprocess, sys, tempfile, traceback
+          import hashlib, json, os, socket, subprocess, sys, tempfile, time, traceback, urllib.request
+          import cv2
           import imageio_ffmpeg
 
           def emit(level, msg):
@@ -37,9 +38,49 @@ jobs:
               # 1. Verify CLI help works
               r = subprocess.run([exe, "--help"], capture_output=True, text=True,
                                  encoding="utf-8", errors="replace", check=True)
-              print(r.stdout, flush=True)
+              assert "--reframe" in r.stdout and "--caption-style" in r.stdout
 
-              # 2. Verify end-to-end clipping on REAL spoken English audio (with captions ON!)
+              # 2. Verify embedded Studio HTTP server + static UI + demo API inside frozen .exe
+              with socket.socket() as sk:
+                  sk.bind(("127.0.0.1", 0))
+                  port = sk.getsockname()[1]
+              srv = subprocess.Popen(
+                  [exe, "--studio", "--host", "127.0.0.1", "--port", str(port), "--no-browser"],
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+              )
+              try:
+                  base = f"http://127.0.0.1:{port}"
+                  ready = False
+                  for _ in range(40):
+                      try:
+                          with urllib.request.urlopen(base + "/api/health", timeout=2) as resp:
+                              h = json.loads(resp.read().decode("utf-8"))
+                              if h.get("ok"):
+                                  ready = True
+                                  break
+                      except Exception:
+                          time.sleep(0.5)
+                  if not ready:
+                      raise RuntimeError("Studio server failed to respond on /api/health")
+                  for path, needle in [
+                      ("/", "ClipForge"),
+                      ("/styles.css", ".preview-frame"),
+                      ("/app.js", "fit+blur"),
+                  ]:
+                      body = urllib.request.urlopen(base + path, timeout=5).read().decode("utf-8")
+                      assert needle in body, f"Missing '{needle}' in {path}"
+                  req = urllib.request.Request(base + "/api/demo", method="POST", data=b"{}",
+                                               headers={"Content-Type": "application/json"})
+                  demo = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+                  assert len(demo["project"]["clips"]) == 4, "Expected 4 demo clips"
+              finally:
+                  srv.terminate()
+                  try:
+                      srv.wait(timeout=8)
+                  except Exception:
+                      srv.kill()
+
+              # 3. Verify end-to-end clipping on REAL spoken English audio (fit+blur, karaoke, XML, SRT, TXT, loudnorm)
               with tempfile.TemporaryDirectory() as td:
                   speech_wav = os.path.join(td, "speech.wav")
                   sample = os.path.join(td, "sample.mp4")
@@ -70,80 +111,81 @@ jobs:
 
                   r = subprocess.run([
                       exe, "--input", sample, "--output", outdir,
-                      "--model", "base",
+                      "--model", "base", "--reframe", "fit+blur",
+                      "--caption-style", "karaoke", "--xml",
                       "--clips", "1", "--min-len", "3", "--max-len", "12",
                   ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
                   print(r.stdout.encode("ascii", "replace").decode("ascii"), flush=True)
                   if r.stderr:
                       print(r.stderr.encode("ascii", "replace").decode("ascii"), flush=True)
 
-                  crash_log = os.path.join(tempfile.gettempdir(), "clipforge_crash.log")
-                  crash_txt = ""
-                  if os.path.isfile(crash_log):
-                      crash_txt = open(crash_log, encoding="utf-8", errors="replace").read().strip()
-
                   if r.returncode != 0:
-                      raise RuntimeError(f"CLI exit {r.returncode}. STDOUT: {r.stdout[-1500:]} STDERR: {r.stderr[-1000:]} CRASH: {crash_txt[-500:]}")
+                      raise RuntimeError(f"CLI exit {r.returncode}. STDOUT: {r.stdout[-1500:]} STDERR: {r.stderr[-1000:]}")
                   if "Whisper unavailable" in r.stdout:
                       raise RuntimeError(f"Whisper fallback hit! STDOUT: {r.stdout[-1500:]}")
-                  if "VAD transcription failed" in r.stdout:
-                      line = next((l for l in r.stdout.splitlines() if "VAD transcription failed" in l), "")
-                      emit("warning", line)
                   if "No speech detected" in r.stdout:
                       raise RuntimeError(f"0 segments on real TTS speech! STDOUT: {r.stdout[-1500:]}")
                   if "ffmpeg failed" in r.stdout:
                       raise RuntimeError(f"ffmpeg render failed! STDOUT: {r.stdout[-1500:]}")
-                  outputs = [f for f in os.listdir(outdir) if f.endswith(".mp4")]
-                  if not outputs:
-                      raise RuntimeError(f"No output clip! STDOUT: {r.stdout[-1500:]}")
-                  if "reframe: fit+blur (1080x1920)" not in r.stdout:
-                      raise RuntimeError(f"Expected fit+blur log line! STDOUT: {r.stdout[-1500:]}")
 
-                  # 3. Verify output frame is 1080x1920 with non-black blurred top/bottom backdrop
-                  import cv2
-                  out_clip = os.path.join(outdir, outputs[0])
-                  cap = cv2.VideoCapture(out_clip)
+                  files = os.listdir(outdir)
+                  mp4s = [f for f in files if f.endswith(".mp4")]
+                  srts = [f for f in files if f.endswith(".srt")]
+                  xmls = [f for f in files if f.endswith(".fcpxml")]
+                  txts = [f for f in files if f.endswith("_post.txt")]
+                  assert mp4s and srts and xmls and txts, f"Missing expected outputs in {files}"
+
+                  # Verify 1080x1920 + non-black blurred backdrop + sharper foreground
+                  cap = cv2.VideoCapture(os.path.join(outdir, mp4s[0]))
                   ok, frame = cap.read()
                   cap.release()
-                  if not ok or frame is None:
-                      raise RuntimeError(f"Could not read frame from {out_clip}")
+                  assert ok and frame is not None
                   fh, fw = frame.shape[:2]
-                  if (fw, fh) != (1080, 1920):
-                      raise RuntimeError(f"Expected 1080x1920, got {fw}x{fh}")
+                  assert (fw, fh) == (1080, 1920), f"Expected 1080x1920, got {fw}x{fh}"
                   top_bar = frame[80:300, 100:980]
                   fg_mid = frame[760:1160, 100:980]
                   top_mean = float(top_bar.mean())
                   top_lap = float(cv2.Laplacian(cv2.cvtColor(top_bar, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
                   fg_lap = float(cv2.Laplacian(cv2.cvtColor(fg_mid, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
-                  if top_mean < 10.0:
-                      raise RuntimeError(f"Top blur bar looks black (mean={top_mean:.2f})")
-                  if top_lap >= fg_lap:
-                      raise RuntimeError(f"Top bar not softer than foreground (top_lap={top_lap:.1f}, fg_lap={fg_lap:.1f})")
+                  assert top_mean >= 10.0, f"Top blur bar too dark ({top_mean:.2f})"
+                  assert top_lap < fg_lap, f"Top bar not softer than foreground ({top_lap:.1f} vs {fg_lap:.1f})"
 
-                  # 4. Also verify --reframe auto selects fit+blur on a no-face landscape video
-                  outdir_auto = os.path.join(td, "out_auto")
-                  ra = subprocess.run([
-                      exe, "--input", sample, "--output", outdir_auto,
-                      "--model", "tiny", "--reframe", "auto",
+                  # 4. Verify split-screen + hook teaser + punch-zoom + box captions
+                  outdir2 = os.path.join(td, "out_adv")
+                  r2 = subprocess.run([
+                      exe, "--input", sample, "--output", outdir2,
+                      "--model", "tiny", "--reframe", "split-screen",
+                      "--caption-style", "box", "--punch-zoom", "--hook-teaser",
+                      "--remove-silences", "--quality", "720p",
                       "--clips", "1", "--min-len", "3", "--max-len", "12",
                   ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-                  if ra.returncode != 0 or "reframe: auto -> fit+blur" not in ra.stdout:
-                      raise RuntimeError(f"auto reframe failed ({ra.returncode}): {ra.stdout[-1200:]}")
+                  if r2.returncode != 0 or not [f for f in os.listdir(outdir2) if f.endswith(".mp4")]:
+                      raise RuntimeError(f"split-screen/pacing failed ({r2.returncode}): {r2.stdout[-1200:]}")
+
+                  # 5. Verify screen-cam + glow captions
+                  outdir3 = os.path.join(td, "out_sc")
+                  r3 = subprocess.run([
+                      exe, "--input", sample, "--output", outdir3,
+                      "--model", "tiny", "--reframe", "screen-cam",
+                      "--caption-style", "glow", "--quality", "720p",
+                      "--clips", "1", "--min-len", "3", "--max-len", "12",
+                  ], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+                  if r3.returncode != 0 or not [f for f in os.listdir(outdir3) if f.endswith(".mp4")]:
+                      raise RuntimeError(f"screen-cam failed ({r3.returncode}): {r3.stdout[-1200:]}")
 
                   seg_line = next((l.strip() for l in r.stdout.splitlines() if "Transcription complete:" in l), "")
                   lang_line = next((l.strip() for l in r.stdout.splitlines() if "Language:" in l), "")
                   summary = (
-                      f"ClipForge.exe verified: {size_mb:.1f} MB | "
-                      f"SHA-256: {digest} | "
-                      f"{lang_line} | {seg_line} | "
-                      f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f} < fg_lap={fg_lap:.1f}) | "
-                      f"auto->fit+blur OK | Output: {outputs[0]}"
+                      f"ClipForge Studio v2 verified: {size_mb:.1f} MB | SHA-256: {digest} | "
+                      f"Studio UI+API OK | {lang_line} | {seg_line} | "
+                      f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f}<fg_lap={fg_lap:.1f}) | "
+                      f"MP4+SRT+FCPXML+TXT OK | split-screen+hook-teaser+punch-zoom+box OK | screen-cam+glow OK"
                   )
                   emit("notice", summary)
                   step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
                   if step_summary:
                       with open(step_summary, "a", encoding="utf-8") as sf:
-                          sf.write(f"### Build Summary\n- **File:** `ClipForge.exe` ({size_mb:.1f} MB)\n- **SHA-256:** `{digest}`\n- **Smoke test (real TTS speech, model=base, fit+blur, captions ON):** Passed - {lang_line}; {seg_line}; `1080x1920` (bg mean `{top_mean:.1f}`, blur variance `{top_lap:.1f}` < fg `{fg_lap:.1f}`); `--reframe auto` OK; output `{outputs[0]}`\n")
+                          sf.write(f"### Build Summary\n- **File:** `ClipForge.exe` ({size_mb:.1f} MB)\n- **SHA-256:** `{digest}`\n- **Checks passed:** Studio HTTP UI + Demo API, real TTS transcription (`base`), `fit+blur` 1080x1920 pixel check, `karaoke`/`box`/`glow` captions, `MP4 + SRT + FCPXML + TXT`, `split-screen` + `hook-teaser` + `punch-zoom` + `remove-silences`, `screen-cam`\n")
           except BaseException as exc:
               emit("error", f"{type(exc).__name__}: {exc}")
               traceback.print_exc()

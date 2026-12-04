@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClipForge Studio — Free Offline AI Clipper</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-home-logo" class="brand-lockup" title="Return to home">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+              <line x1="20" y1="4" x2="8.12" y2="15.88"/>
+              <line x1="14.47" y1="14.48" x2="20" y2="20"/>
+              <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+            </svg>
+          </span>
+          <span class="brand-name">ClipForge</span>
+          <span class="badge-local">LOCAL</span>
+        </button>
+        <span class="topbar-tagline hidden-editor">100% offline · 0 bytes uploaded</span>
+      </div>
+
+      <div id="topbar-project" class="topbar-center hidden">
+        <span id="proj-filename" class="proj-pill">video.mp4</span>
+        <span id="proj-meta" class="proj-meta">1920x1080 · 10:00 · EN</span>
+        <span id="proj-demo-badge" class="badge-demo hidden">DEMO</span>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-nav-demo" class="btn btn-ghost btn-sm">Try demo</button>
+        <button id="btn-nav-new" class="btn btn-ghost btn-sm hidden">+ New video</button>
+        <button id="btn-nav-brand" class="btn btn-ghost btn-sm">Brand Kit</button>
+        <button id="btn-nav-export-all" class="btn btn-primary btn-sm hidden">Export all</button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: HOME / DROP SCREEN -->
+    <main id="view-home" class="view-home">
+      <div class="hero-glow" aria-hidden="true"></div>
+
+      <section class="hero">
+        <div class="eyebrow-pill">
+          <span class="dot-live"></span>
+          Zero upload wait · Local files stay on your device
+        </div>
+        <h1 class="hero-title">
+          Turn long videos into <span class="text-gradient">viral shorts</span>
+        </h1>
+        <p class="hero-sub">
+          ClipForge finds your strongest moments, reframes to 9:16 with Fit+Blur, active-speaker tracking,
+          or 2-speaker split screen, and writes word-by-word captions — free, unlimited, no watermark.
+        </p>
+
+        <!-- Main Drop & Config Card -->
+        <div class="drop-card">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop a video file">
+            <input id="file-input" type="file" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v" hidden>
+            <div id="dz-empty" class="dz-content">
+              <div class="dz-icon">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="17 8 12 3 7 8"/>
+                  <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+              </div>
+              <div class="dz-actions">
+                <button id="btn-choose-file" type="button" class="btn btn-primary btn-lg">Choose a video</button>
+              </div>
+              <p class="dz-hint">or drop MP4, MOV, MKV, WebM · any length, unlimited local processing</p>
+            </div>
+
+            <div id="dz-selected" class="dz-selected hidden">
+              <div class="sel-icon">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+                </svg>
+              </div>
+              <div class="sel-info">
+                <div id="sel-name" class="sel-name">video.mp4</div>
+                <div id="sel-meta" class="sel-meta">1920x1080 · 12:34 · 420 MB</div>
+              </div>
+              <button id="btn-change-file" type="button" class="btn btn-ghost btn-sm">Change</button>
+            </div>
+
+            <div id="dz-uploading" class="dz-uploading hidden">
+              <div class="sel-name" id="upload-label">Loading video into local workspace...</div>
+              <div class="progress-track"><div id="upload-bar" class="progress-fill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <!-- Optional YouTube URL import -->
+          <div class="or-divider"><span>or import a public link (owned or permitted videos only)</span></div>
+          <div class="url-row">
+            <input id="yt-url" type="url" class="input" placeholder="Paste public YouTube URL (https://youtube.com/watch?v=...)">
+            <button id="btn-yt-import" type="button" class="btn btn-secondary">Import</button>
+          </div>
+          <div id="yt-status" class="inline-status hidden"></div>
+
+          <!-- Topic / AI focus prompt -->
+          <div class="prompt-row">
+            <label for="topic-prompt" class="field-label">What should the AI look for? <span class="muted">(optional)</span></label>
+            <input id="topic-prompt" type="text" class="input" placeholder='e.g. "pricing advice", "funny moments", "the hiring story"'>
+          </div>
+
+          <!-- Compact Settings Grid -->
+          <div class="home-settings-grid">
+            <div class="field">
+              <label for="h-reframe" class="field-label">Auto reframe</label>
+              <select id="h-reframe" class="select">
+                <option value="fit+blur" selected>Fit + blur</option>
+                <option value="auto">Auto (smart)</option>
+                <option value="active-speaker">Active speaker</option>
+                <option value="split-screen">2-speaker split</option>
+                <option value="screen-cam">Screen + cam</option>
+                <option value="smart-crop">Face crop</option>
+                <option value="center-crop">Center crop</option>
+                <option value="original">Original</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="h-aspect" class="field-label">Aspect ratio</label>
+              <select id="h-aspect" class="select">
+                <option value="9:16" selected>9:16 Vertical</option>
+                <option value="1:1">1:1 Square</option>
+                <option value="16:9">16:9 Wide</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="h-caption-style" class="field-label">Caption style</label>
+              <select id="h-caption-style" class="select">
+                <option value="bold" selected>Bold</option>
+                <option value="karaoke">Karaoke</option>
+                <option value="pop">Pop</option>
+                <option value="box">Box</option>
+                <option value="glow">Glow</option>
+                <option value="clean">Clean</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="h-clips" class="field-label">Max clips</label>
+              <input id="h-clips" type="number" class="input" min="1" max="15" value="6">
+            </div>
+            <div class="field">
+              <label for="h-minlen" class="field-label">Min / Max (s)</label>
+              <div class="dual-input">
+                <input id="h-minlen" type="number" class="input" min="5" max="180" value="15" title="Min clip seconds">
+                <span class="muted">–</span>
+                <input id="h-maxlen" type="number" class="input" min="10" max="300" value="60" title="Max clip seconds">
+              </div>
+            </div>
+            <div class="field">
+              <label for="h-lang" class="field-label">Language</label>
+              <select id="h-lang" class="select">
+                <option value="auto" selected>Auto-detect</option>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="pt">Portuguese</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="it">Italian</option>
+                <option value="nl">Dutch</option>
+                <option value="pl">Polish</option>
+                <option value="tr">Turkish</option>
+                <option value="ru">Russian</option>
+                <option value="ar">Arabic</option>
+                <option value="hi">Hindi</option>
+                <option value="id">Indonesian</option>
+                <option value="vi">Vietnamese</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="zh">Chinese</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="h-model" class="field-label">Whisper model</label>
+              <select id="h-model" class="select">
+                <option value="tiny">tiny (~75 MB · fastest)</option>
+                <option value="base" selected>base (~145 MB · balanced)</option>
+                <option value="small">small (~465 MB · accurate)</option>
+                <option value="medium">medium (~1.5 GB · best)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="h-rstart" class="field-label">Range (opt. mm:ss)</label>
+              <div class="dual-input">
+                <input id="h-rstart" type="text" class="input" placeholder="0:00" title="Optional start time">
+                <span class="muted">–</span>
+                <input id="h-rend" type="text" class="input" placeholder="end" title="Optional end time">
+              </div>
+            </div>
+          </div>
+
+          <div class="home-cta-row">
+            <label class="check-inline">
+              <input id="h-vad" type="checkbox" checked>
+              <span>Silero VAD filter <span class="muted">(skip silence)</span></span>
+            </label>
+            <div class="cta-buttons">
+              <button id="btn-open-demo" type="button" class="btn btn-ghost">Explore demo studio</button>
+              <button id="btn-find-clips" type="button" class="btn btn-accent btn-lg">
+                Find clips
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="trust-strip">
+            <span><i class="check-mark">✓</i> Unlimited offline videos</span>
+            <span><i class="check-mark">✓</i> No watermark · No login</span>
+            <span><i class="check-mark">✓</i> 1080p MP4, .srt &amp; Premiere/DaVinci XML</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- How it works (3 steps) -->
+      <section class="steps-section">
+        <div class="step-card">
+          <div class="step-num">01</div>
+          <h3>Open any local video</h3>
+          <p>MP4, MOV, MKV or WebM with zero upload wait. Optionally choose a time range and tell the AI what topics to prioritize.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">02</div>
+          <h3>AI finds &amp; scores moments</h3>
+          <p>Local Whisper transcribes every word with exact timing. Windows are scored 0–100 for hooks, numbers, questions, payoffs &amp; vocal energy.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-num">03</div>
+          <h3>Polish &amp; export</h3>
+          <p>Trim to any word, edit typos, pick Fit+Blur or split screen, style animated captions, cut silences, and export 1080p MP4 + SRT + FCPXML.</p>
+        </div>
+      </section>
+
+      <!-- Feature Highlights -->
+      <section class="features-grid">
+        <div class="feat-card">
+          <div class="feat-badge">0–100 Scoring</div>
+          <h4>Highlight &amp; energy detection</h4>
+          <p>Up to 15 ranked clips with suggested title, hook line, editorial reason, and full-transcript search to create manual clips.</p>
+        </div>
+        <div class="feat-card">
+          <div class="feat-badge">Auto Reframe</div>
+          <h4>Fit+Blur, active speaker &amp; split</h4>
+          <p>Keep full frames with smooth Fit+Blur, track active speakers with clean cuts, stack 2 speakers, or use Screen+Cam. Drag to adjust.</p>
+        </div>
+        <div class="feat-card">
+          <div class="feat-badge">Tight Pacing</div>
+          <h4>Silences, fillers &amp; 3s hook</h4>
+          <p>Jump-cut dead-air silence and filler words (um/uh), add smart punch-in zoom, or prepend a 3-second climax hook teaser.</p>
+        </div>
+        <div class="feat-card">
+          <div class="feat-badge">6 Styles + Off</div>
+          <h4>Word-by-word captions</h4>
+          <p>Bold, Box, Glow, Karaoke, Clean, and Pop styles with live preview and TikTok/Reels/Shorts safe-zone guides.</p>
+        </div>
+        <div class="feat-card">
+          <div class="feat-badge">Brand Kit</div>
+          <h4>Your logo, font &amp; colors</h4>
+          <p>Upload a PNG logo with custom corner, size &amp; opacity, plus primary, accent, and box colors saved locally on your PC.</p>
+        </div>
+        <div class="feat-card">
+          <div class="feat-badge">Pro Export</div>
+          <h4>-14 LUFS, SRT &amp; FCPXML</h4>
+          <p>Broadcast loudness-leveled H.264 MP4s alongside .srt subtitles, Premiere/DaVinci FCPXML timelines, and ready-to-post hashtags.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 2: ANALYSIS PROGRESS SCREEN -->
+    <main id="view-progress" class="view-progress hidden">
+      <div class="progress-card">
+        <div class="prog-header">
+          <div>
+            <div class="eyebrow-pill small"><span class="dot-live"></span> Processing locally on CPU</div>
+            <h2 id="prog-title">Analyzing video...</h2>
+          </div>
+          <div id="prog-elapsed" class="prog-timer">00:00</div>
+        </div>
+
+        <div class="stage-pills">
+          <div id="st-1" class="stage-pill active"><span>01</span> Extract audio</div>
+          <div id="st-2" class="stage-pill"><span>02</span> Transcribe (Whisper)</div>
+          <div id="st-3" class="stage-pill"><span>03</span> Score &amp; rank moments</div>
+        </div>
+
+        <div class="prog-bar-wrap">
+          <div class="prog-bar-meta">
+            <span id="prog-stage">Starting...</span>
+            <span id="prog-pct">0%</span>
+          </div>
+          <div class="progress-track lg"><div id="prog-fill" class="progress-fill" style="width:4%"></div></div>
+        </div>
+
+        <pre id="prog-logs" class="log-box"></pre>
+
+        <div class="prog-footer">
+          <span class="muted small-txt">First run downloads the selected Whisper model once (~75–145 MB), then runs 100% offline.</span>
+          <button id="btn-cancel-job" type="button" class="btn btn-danger btn-sm">Cancel</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- VIEW 3: 3-PANE STUDIO EDITOR -->
+    <main id="view-editor" class="view-editor hidden">
+      <!-- LEFT PANE: Ranked Clips / Transcript Search -->
+      <aside class="pane-left">
+        <div class="seg-tabs">
+          <button id="ltab-clips" class="seg-tab active" data-ltab="clips">Clips <span id="clip-count-badge" class="count-pill">0</span></button>
+          <button id="ltab-transcript" class="seg-tab" data-ltab="transcript">Transcript</button>
+        </div>
+
+        <div id="lpanel-clips" class="lpanel">
+          <div id="clips-list" class="clips-list"></div>
+        </div>
+
+        <div id="lpanel-transcript" class="lpanel hidden">
+          <div class="tx-search-box">
+            <input id="tx-search" type="search" class="input input-sm" placeholder="Search full transcript...">
+            <div id="tx-match-count" class="muted tiny-txt"></div>
+          </div>
+          <div class="manual-clip-box">
+            <div class="manual-head">Create manual clip</div>
+            <div class="manual-row">
+              <input id="mc-start" type="text" class="input input-xs" placeholder="0:00" title="Start (mm:ss)">
+              <span class="muted">→</span>
+              <input id="mc-end" type="text" class="input input-xs" placeholder="0:30" title="End (mm:ss)">
+              <button id="btn-mc-add" class="btn btn-accent btn-xs">+ Add</button>
+            </div>
+            <div class="manual-sub">
+              <button id="btn-mc-in" class="link-btn" type="button">Start = playhead</button>
+              <span>·</span>
+              <button id="btn-mc-out" class="link-btn" type="button">End = playhead</button>
+            </div>
+          </div>
+          <div id="tx-list" class="tx-list"></div>
+        </div>
+      </aside>
+
+      <!-- CENTER PANE: Interactive Video Preview + Word Editor -->
+      <section class="pane-center">
+        <div class="clip-header-bar">
+          <div class="clip-header-top">
+            <span id="ed-score-badge" class="score-badge score-hi">88</span>
+            <input id="ed-title" type="text" class="title-input" value="" placeholder="Clip title...">
+            <span id="ed-range-pill" class="range-pill">0:00–0:30 (30s)</span>
+          </div>
+          <div class="clip-header-sub">
+            <span class="why-label">Why AI picked it:</span>
+            <span id="ed-reason" class="why-text"></span>
+          </div>
+        </div>
+
+        <!-- Video Preview Stage -->
+        <div class="stage-wrap">
+          <div id="preview-frame" class="preview-frame ar-9-16" data-reframe="fit+blur">
+            <!-- Dual synced real HTML5 videos for Fit+Blur / Split / Screen+Cam -->
+            <video id="vid-bg" class="vid-layer vid-bg" muted playsinline preload="auto"></video>
+            <video id="vid-main" class="vid-layer vid-main" playsinline preload="auto"></video>
+            <video id="vid-aux" class="vid-layer vid-aux hidden" muted playsinline preload="auto"></video>
+
+            <!-- Demo canvas (rendered only in interactive demo mode when no MP4 is loaded) -->
+            <canvas id="demo-canvas" class="demo-canvas hidden" width="540" height="960"></canvas>
+
+            <!-- Split / Screen+Cam divider line -->
+            <div id="split-divider" class="split-divider hidden"></div>
+
+            <!-- Live Brand Kit Logo overlay -->
+            <img id="logo-overlay" class="logo-overlay hidden" alt="Brand logo">
+
+            <!-- 3s Hook Teaser indicator badge -->
+            <div id="teaser-badge" class="teaser-badge hidden">3s Hook Teaser ON</div>
+
+            <!-- Live Drag-to-Reframe indicator -->
+            <div id="drag-hud" class="drag-hud hidden">Pan: 0%</div>
+
+            <!-- Live Animated Word-by-Word Captions overlay -->
+            <div id="caption-overlay" class="caption-overlay style-bold"></div>
+
+            <!-- Safe-zone guides (TikTok / Reels / Shorts UI mockup) -->
+            <div id="safe-zones" class="safe-zones hidden" aria-hidden="true">
+              <div class="sz-top">Top bar safe zone</div>
+              <div class="sz-right">
+                <span class="sz-dot">♥</span>
+                <span class="sz-dot">💬</span>
+                <span class="sz-dot">↗</span>
+              </div>
+              <div class="sz-bottom">Caption &amp; handle safe zone</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Transport & Quick Trim Bar -->
+        <div class="transport-bar">
+          <button id="btn-play" class="icon-btn" title="Play / Pause (Space)">
+            <svg id="ic-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <svg id="ic-pause" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          </button>
+          <button id="btn-restart" class="icon-btn" title="Jump to clip start">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
+          <span id="tc-cur" class="tc">00:00</span>
+          <input id="scrub" type="range" class="scrub" min="0" max="1000" value="0">
+          <span id="tc-dur" class="tc">00:00</span>
+          <button id="btn-mute" class="icon-btn" title="Mute / Unmute">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          </button>
+          <button id="btn-safe-zones" class="btn btn-ghost btn-xs" title="Toggle TikTok/Reels/Shorts safe zones">Safe zones</button>
+          <div class="trim-nudge">
+            <button id="btn-in-minus" class="btn btn-ghost btn-xs" title="Start 0.5s earlier">In -0.5s</button>
+            <button id="btn-in-plus" class="btn btn-ghost btn-xs" title="Start 0.5s later">+0.5s</button>
+            <button id="btn-out-minus" class="btn btn-ghost btn-xs" title="End 0.5s earlier">Out -0.5s</button>
+            <button id="btn-out-plus" class="btn btn-ghost btn-xs" title="End 0.5s later">+0.5s</button>
+          </div>
+        </div>
+
+        <!-- Word-by-word Interactive Transcript Editor -->
+        <div class="word-editor">
+          <div class="we-toolbar">
+            <span class="we-title">Word-by-word captions <span class="muted tiny-txt">· click to seek · double-click to edit</span></span>
+            <div class="we-actions">
+              <button id="btn-word-in" class="btn btn-ghost btn-xs" disabled title="Snap clip start to selected word (I)">Set start</button>
+              <button id="btn-word-out" class="btn btn-ghost btn-xs" disabled title="Snap clip end to selected word (O)">Set end</button>
+              <button id="btn-word-edit" class="btn btn-ghost btn-xs" disabled>Edit</button>
+              <button id="btn-word-del" class="btn btn-ghost btn-xs" disabled>Skip / Keep</button>
+            </div>
+          </div>
+          <div id="word-strip" class="word-strip"></div>
+        </div>
+      </section>
+
+      <!-- RIGHT PANE: Inspector (Reframe / Captions / Pacing / Brand / Export) -->
+      <aside class="pane-right">
+        <div class="insp-tabs">
+          <button class="insp-tab active" data-rtab="reframe">Reframe</button>
+          <button class="insp-tab" data-rtab="captions">Captions</button>
+          <button class="insp-tab" data-rtab="pacing">Pacing</button>
+          <button class="insp-tab" data-rtab="brand">Brand</button>
+          <button class="insp-tab" data-rtab="export">Export</button>
+        </div>
+
+        <div class="insp-body">
+          <!-- TAB: REFRAME -->
+          <div id="rpanel-reframe" class="rpanel">
+            <div class="group">
+              <div class="group-label">Aspect ratio</div>
+              <div class="pill-row" id="aspect-pills">
+                <button class="pill-btn active" data-aspect="9:16">9:16<span>Shorts</span></button>
+                <button class="pill-btn" data-aspect="1:1">1:1<span>Square</span></button>
+                <button class="pill-btn" data-aspect="16:9">16:9<span>Wide</span></button>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="group-label">Auto reframe mode</div>
+              <div class="card-grid" id="reframe-grid">
+                <button class="mode-card active" data-reframe="fit+blur">
+                  <span class="mc-title">Fit + blur</span>
+                  <span class="mc-desc">Full frame · blurred bars</span>
+                </button>
+                <button class="mode-card" data-reframe="auto">
+                  <span class="mc-title">Auto (smart)</span>
+                  <span class="mc-desc">Face, split, or fit+blur</span>
+                </button>
+                <button class="mode-card" data-reframe="active-speaker">
+                  <span class="mc-title">Active speaker</span>
+                  <span class="mc-desc">Motion-tracked cuts</span>
+                </button>
+                <button class="mode-card" data-reframe="split-screen">
+                  <span class="mc-title">2-speaker split</span>
+                  <span class="mc-desc">Stacked top &amp; bottom</span>
+                </button>
+                <button class="mode-card" data-reframe="screen-cam">
+                  <span class="mc-title">Screen + cam</span>
+                  <span class="mc-desc">Content top · cam below</span>
+                </button>
+                <button class="mode-card" data-reframe="smart-crop">
+                  <span class="mc-title">Face crop</span>
+                  <span class="mc-desc">Single face 9:16 fill</span>
+                </button>
+                <button class="mode-card" data-reframe="center-crop">
+                  <span class="mc-title">Center crop</span>
+                  <span class="mc-desc">Centered crop to fill</span>
+                </button>
+                <button class="mode-card" data-reframe="original">
+                  <span class="mc-title">Original</span>
+                  <span class="mc-desc">Keep source ratio</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="group" id="pan-group">
+              <div class="slider-head">
+                <span class="group-label">Horizontal focus <span class="muted tiny-txt">(or drag preview)</span></span>
+                <span id="lbl-pan" class="slider-val">0%</span>
+              </div>
+              <input id="sl-pan" type="range" class="slider" min="-100" max="100" value="0">
+              <button id="btn-reset-pan" type="button" class="link-btn">Reset to center</button>
+            </div>
+
+            <div class="group hidden" id="cam-corner-group">
+              <div class="group-label">Webcam corner (Screen + cam)</div>
+              <select id="sel-cam-corner" class="select">
+                <option value="bottom-right" selected>Bottom right</option>
+                <option value="bottom-left">Bottom left</option>
+                <option value="top-right">Top right</option>
+                <option value="top-left">Top left</option>
+              </select>
+            </div>
+
+            <button id="btn-apply-reframe-all" class="btn btn-secondary btn-block">Apply reframe to all clips</button>
+          </div>
+
+          <!-- TAB: CAPTIONS -->
+          <div id="rpanel-captions" class="rpanel hidden">
+            <div class="group">
+              <div class="group-label">Caption style</div>
+              <div class="card-grid cap-grid" id="caption-grid">
+                <button class="cap-card active" data-style="bold"><span class="cap-sample s-bold">BOLD</span><span class="mc-desc">Bold</span></button>
+                <button class="cap-card" data-style="box"><span class="cap-sample s-box">BOX</span><span class="mc-desc">Box</span></button>
+                <button class="cap-card" data-style="glow"><span class="cap-sample s-glow">GLOW</span><span class="mc-desc">Glow</span></button>
+                <button class="cap-card" data-style="karaoke"><span class="cap-sample s-karaoke">WE <b>WON</b></span><span class="mc-desc">Karaoke</span></button>
+                <button class="cap-card" data-style="clean"><span class="cap-sample s-clean">Clean</span><span class="mc-desc">Clean</span></button>
+                <button class="cap-card" data-style="pop"><span class="cap-sample s-pop">SO <b>GOOD</b></span><span class="mc-desc">Pop</span></button>
+                <button class="cap-card" data-style="off"><span class="cap-sample s-off">OFF</span><span class="mc-desc">No captions</span></button>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="slider-head"><span class="group-label">Font size</span><span id="lbl-fsize" class="slider-val">78 px</span></div>
+              <input id="sl-fsize" type="range" class="slider" min="40" max="120" value="78">
+            </div>
+
+            <div class="group">
+              <div class="slider-head"><span class="group-label">Vertical position (from bottom)</span><span id="lbl-mv" class="slider-val">300 px</span></div>
+              <input id="sl-mv" type="range" class="slider" min="80" max="900" value="300">
+            </div>
+
+            <div class="group">
+              <div class="slider-head"><span class="group-label">Words per line</span><span id="lbl-wpc" class="slider-val">4</span></div>
+              <input id="sl-wpc" type="range" class="slider" min="1" max="6" value="4">
+            </div>
+
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">UPPERCASE text</div>
+                <div class="tc-desc">Best for Bold, Box, Pop &amp; Karaoke styles</div>
+              </div>
+              <input id="chk-upper" type="checkbox" class="switch" checked>
+            </label>
+
+            <button id="btn-apply-cap-all" class="btn btn-secondary btn-block">Apply caption style to all clips</button>
+          </div>
+
+          <!-- TAB: PACING -->
+          <div id="rpanel-pacing" class="rpanel hidden">
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">Remove dead-air silences</div>
+                <div class="tc-desc">Jump-cuts quiet pauses from video &amp; audio</div>
+              </div>
+              <input id="chk-silences" type="checkbox" class="switch">
+            </label>
+
+            <div class="group" id="silence-thr-group">
+              <div class="slider-head"><span class="group-label">Min pause to cut</span><span id="lbl-silmin" class="slider-val">0.65 s</span></div>
+              <input id="sl-silmin" type="range" class="slider" min="30" max="150" value="65">
+            </div>
+
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">Jump-cut filler words</div>
+                <div class="tc-desc">Removes detected "um, uh, er, ah, hmm"</div>
+              </div>
+              <input id="chk-fillers" type="checkbox" class="switch">
+            </label>
+
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">Smart punch-in zoom</div>
+                <div class="tc-desc">Subtle alternating 1.07× zoom beats</div>
+              </div>
+              <input id="chk-zoom" type="checkbox" class="switch">
+            </label>
+
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">3-second climax hook teaser</div>
+                <div class="tc-desc">Opens with the sharpest 3s line as a cold open</div>
+              </div>
+              <input id="chk-teaser" type="checkbox" class="switch">
+            </label>
+
+            <label class="toggle-card">
+              <div>
+                <div class="tc-title">Loudness leveling (-14 LUFS)</div>
+                <div class="tc-desc">Evens out quiet podcast audio for Shorts/Reels</div>
+              </div>
+              <input id="chk-loudnorm" type="checkbox" class="switch" checked>
+            </label>
+
+            <button id="btn-apply-pacing-all" class="btn btn-secondary btn-block">Apply pacing to all clips</button>
+          </div>
+
+          <!-- TAB: BRAND KIT -->
+          <div id="rpanel-brand" class="rpanel hidden">
+            <div class="group">
+              <div class="group-label">Watermark / Logo (saved locally)</div>
+              <div class="logo-picker">
+                <div id="bk-logo-thumb" class="bk-logo-thumb">No logo</div>
+                <div class="bk-logo-btns">
+                  <input id="logo-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+                  <button id="btn-bk-upload" type="button" class="btn btn-secondary btn-sm">Choose PNG/JPG</button>
+                  <button id="btn-bk-clear" type="button" class="btn btn-ghost btn-xs hidden">Remove</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="group-label">Logo position</div>
+              <select id="bk-pos" class="select">
+                <option value="top-right">Top right</option>
+                <option value="top-left">Top left</option>
+                <option value="bottom-right">Bottom right</option>
+                <option value="bottom-left">Bottom left</option>
+              </select>
+            </div>
+
+            <div class="group">
+              <div class="slider-head"><span class="group-label">Logo width</span><span id="lbl-bk-size" class="slider-val">14%</span></div>
+              <input id="bk-size" type="range" class="slider" min="5" max="32" value="14">
+            </div>
+
+            <div class="group">
+              <div class="slider-head"><span class="group-label">Logo opacity</span><span id="lbl-bk-op" class="slider-val">90%</span></div>
+              <input id="bk-op" type="range" class="slider" min="15" max="100" value="90">
+            </div>
+
+            <div class="group">
+              <div class="group-label">Caption font (installed on Windows)</div>
+              <select id="bk-font-preset" class="select">
+                <option value="Arial Black">Arial Black</option>
+                <option value="Impact">Impact</option>
+                <option value="Segoe UI Black">Segoe UI Black</option>
+                <option value="Montserrat ExtraBold">Montserrat ExtraBold</option>
+                <option value="Calibri">Calibri</option>
+                <option value="Georgia">Georgia</option>
+                <option value="__custom__">Custom font name...</option>
+              </select>
+              <input id="bk-font-custom" type="text" class="input input-sm hidden" placeholder="Type exact font name">
+            </div>
+
+            <div class="color-grid">
+              <label class="color-field">
+                <span>Primary text</span>
+                <input id="bk-prim" type="color" value="#FFFFFF">
+              </label>
+              <label class="color-field">
+                <span>Highlight / Glow</span>
+                <input id="bk-accent" type="color" value="#FACC15">
+              </label>
+              <label class="color-field">
+                <span>Box fill</span>
+                <input id="bk-box" type="color" value="#111118">
+              </label>
+            </div>
+
+            <button id="btn-bk-save" type="button" class="btn btn-primary btn-block">Save Brand Kit</button>
+          </div>
+
+          <!-- TAB: EXPORT -->
+          <div id="rpanel-export" class="rpanel hidden">
+            <div class="group">
+              <div class="group-label">Output folder</div>
+              <div class="folder-row">
+                <input id="exp-outdir" type="text" class="input input-sm" placeholder="clips">
+                <button id="btn-exp-browse" type="button" class="btn btn-secondary btn-sm">Browse</button>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="group-label">Resolution</div>
+              <div class="pill-row" id="quality-pills">
+                <button class="pill-btn active" data-quality="1080p">1080p<span>Full HD</span></button>
+                <button class="pill-btn" data-quality="720p">720p<span>Fast / small</span></button>
+              </div>
+            </div>
+
+            <div class="group">
+              <div class="group-label">Included files</div>
+              <label class="check-row"><input type="checkbox" checked disabled> <span>H.264 + AAC MP4 (no watermark)</span></label>
+              <label class="check-row"><input id="exp-srt" type="checkbox" checked> <span>.srt subtitle file</span></label>
+              <label class="check-row"><input id="exp-xml" type="checkbox"> <span>Premiere / DaVinci .fcpxml timeline</span></label>
+              <label class="check-row"><input id="exp-txt" type="checkbox" checked> <span>Suggested post caption &amp; hashtags (.txt)</span></label>
+            </div>
+
+            <div class="group">
+              <div class="slider-head">
+                <span class="group-label">Suggested post caption</span>
+                <button id="btn-copy-caption" type="button" class="link-btn">Copy</button>
+              </div>
+              <textarea id="ed-social" class="textarea" rows="4" placeholder="Post caption &amp; #hashtags..."></textarea>
+            </div>
+
+            <div class="export-btns">
+              <button id="btn-export-one" type="button" class="btn btn-accent btn-block">Export this clip</button>
+              <button id="btn-export-all" type="button" class="btn btn-secondary btn-block">Export all clips</button>
+            </div>
+
+            <div id="exp-progress" class="exp-progress hidden">
+              <div class="prog-bar-meta">
+                <span id="exp-stage">Rendering...</span>
+                <span id="exp-pct">0%</span>
+              </div>
+              <div class="progress-track"><div id="exp-fill" class="progress-fill" style="width:0%"></div></div>
+              <button id="btn-exp-cancel" type="button" class="link-btn danger-txt">Cancel export</button>
+            </div>
+
+            <div id="exp-results" class="exp-results hidden"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Brand Kit Quick Modal (from Home screen) -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
