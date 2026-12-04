@@ -377,71 +377,614 @@ def density(data, sr, a, b, thresh=0.02):
     return float(np.mean(r > thresh))
 
 
-def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_event=None):
-    """Download a public YouTube video using yt-dlp (only for owned/permitted content)."""
-    url = str(url or "").strip()
-    if not re.match(r"^https?://", url, re.I):
+YOUTUBE_QUALITIES = ("1080p", "720p", "480p", "best")
+YOUTUBE_COOKIE_BROWSERS = ("", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "safari")
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+_YT_HOSTS = frozenset({
+    "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+    "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com",
+})
+_YT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{11}$")
+_BARE_HOST_RE = re.compile(
+    r"^(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?:/|\?|$)",
+    re.I,
+)
+
+
+def _strip_ansi(s):
+    return _ANSI_RE.sub("", str(s or "")).strip()
+
+
+def _safe_ascii(s):
+    return str(s or "").encode("ascii", "replace").decode("ascii")
+
+
+def ensure_ssl_certs():
+    """Ensure SSL_CERT_FILE points to certifi CA bundle inside frozen Windows builds."""
+    try:
+        cur = os.environ.get("SSL_CERT_FILE", "")
+        if cur and os.path.isfile(cur):
+            return cur
+        import certifi
+        ca = certifi.where()
+        if ca and os.path.isfile(ca):
+            os.environ.setdefault("SSL_CERT_FILE", ca)
+            os.environ.setdefault("REQUESTS_CA_BUNDLE", ca)
+            return ca
+    except Exception:
+        pass
+    return None
+
+
+def is_video_url(value):
+    """Return True if value looks like an http(s) URL or bare YouTube link."""
+    s = str(value or "").strip().strip("\"'<>")
+    if not s or " " in s or "\n" in s:
+        return False
+    if re.match(r"^https?://", s, re.I):
+        return True
+    return bool(_BARE_HOST_RE.match(s))
+
+
+def extract_youtube_id(url):
+    """Extract the 11-character YouTube video ID from any standard link format."""
+    s = str(url or "").strip().strip("\"'<>")
+    if not s:
+        return None
+    if _BARE_HOST_RE.match(s):
+        s = "https://" + s
+    try:
+        p = urllib.parse.urlparse(s)
+    except Exception:
+        return None
+    host = (p.hostname or "").lower()
+    if host not in _YT_HOSTS:
+        return None
+    path = (p.path or "").strip("/")
+    parts = [x for x in path.split("/") if x]
+    cand = None
+    if host.endswith("youtu.be"):
+        cand = parts[0] if parts else None
+    elif parts and parts[0] == "watch":
+        qs = urllib.parse.parse_qs(p.query)
+        cand = (qs.get("v") or [None])[0]
+    elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v", "e"):
+        cand = parts[1]
+    else:
+        qs = urllib.parse.parse_qs(p.query)
+        cand = (qs.get("v") or [None])[0]
+    if cand and _YT_ID_RE.match(cand):
+        return cand
+    return None
+
+
+def normalize_youtube_url(url):
+    """Validate and normalize a YouTube (or public http(s) video) URL."""
+    s = str(url or "").strip().strip("\"'<>")
+    if not s:
+        raise ValueError("Please paste a YouTube URL first.")
+    if re.search(r"[\r\n\t]", s):
+        raise ValueError("Please paste a single video link (no line breaks).")
+    # Reject explicitly disallowed schemes before auto-prepending https://
+    m_scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", s)
+    if m_scheme and m_scheme.group(1).lower() not in ("http", "https"):
+        raise ValueError("Only http:// and https:// video links are supported.")
+    if not m_scheme:
+        if _BARE_HOST_RE.match(s) or re.match(r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/", s):
+            s = "https://" + s
+        else:
+            raise ValueError(
+                "Please paste a valid YouTube link (e.g. https://youtube.com/watch?v=... or https://youtu.be/...)."
+            )
+    parsed = urllib.parse.urlparse(s)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError("Please paste a valid http(s) YouTube URL.")
+    host = (parsed.hostname or "").lower()
+    if "." not in host:
+        raise ValueError("Please paste a valid YouTube URL with a full domain name.")
+    # Canonicalize standard YouTube video links cleanly (strips noisy tracking/playlist params)
+    vid = extract_youtube_id(s)
+    if vid and host in _YT_HOSTS:
+        return f"https://www.youtube.com/watch?v={vid}"
+    return s
+
+
+def find_js_runtimes():
+    """Locate available JavaScript runtimes for yt-dlp YouTube EJS challenge solving."""
+    runtimes = {}
+    exe_names = ("qjs.exe", "qjs") if sys.platform == "win32" else ("qjs", "qjs-ng")
+    search_dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        search_dirs.extend([os.path.join(meipass, "bin"), meipass])
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        search_dirs.extend([os.path.join(exe_dir, "bin"), exe_dir])
+    here = os.path.dirname(os.path.abspath(__file__))
+    search_dirs.extend([os.path.join(here, "bin"), os.path.join(here, "build", "bin")])
+
+    # System deno & node (highest priority when installed on user's machine)
+    deno = shutil.which("deno")
+    if deno:
+        runtimes["deno"] = {"path": deno}
+    node = shutil.which("node")
+    if node:
+        runtimes["node"] = {"path": node}
+
+    # Bundled or system QuickJS / QuickJS-NG (shipped inside ClipForge.exe)
+    qjs_found = None
+    for d in search_dirs:
+        for nm in exe_names:
+            cand = os.path.join(d, nm)
+            if os.path.isfile(cand):
+                qjs_found = cand
+                break
+        if qjs_found:
+            break
+    if not qjs_found:
+        for nm in ("qjs", "quickjs", "qjs-ng"):
+            hit = shutil.which(nm)
+            if hit:
+                qjs_found = hit
+                break
+    if qjs_found:
+        runtimes["quickjs"] = {"path": qjs_found}
+
+    return runtimes
+
+
+def _ensure_ytdlp_ffmpeg(ff, cache_dir):
+    """Ensure yt-dlp finds a binary literally named ffmpeg(.exe).
+
+    imageio-ffmpeg ships binaries named e.g. 'ffmpeg-win-x86_64-v7.1.exe', which
+    yt-dlp skips if given only the parent directory. Create a lightweight hardlink
+    (or symlink/copy) named ffmpeg.exe inside cache_dir so merging always works.
+    """
+    if not ff or not os.path.isfile(ff):
+        return None
+    target_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    if os.path.basename(ff).lower() == target_name:
+        return os.path.dirname(ff)
+    shim_dir = os.path.join(cache_dir, "_ffmpeg_bin")
+    os.makedirs(shim_dir, exist_ok=True)
+    shim_path = os.path.join(shim_dir, target_name)
+    try:
+        src_size = os.path.getsize(ff)
+        if os.path.isfile(shim_path) and os.path.getsize(shim_path) == src_size:
+            return shim_dir
+        if os.path.lexists(shim_path):
+            os.remove(shim_path)
+        try:
+            os.link(ff, shim_path)
+            return shim_dir
+        except OSError:
+            pass
+        if sys.platform != "win32":
+            try:
+                os.symlink(ff, shim_path)
+                return shim_dir
+            except OSError:
+                pass
+        shutil.copy2(ff, shim_path)
+        return shim_dir
+    except Exception:
+        return ff
+
+
+def _format_ytdlp_error(raw_err, has_cookies=False, has_js=True):
+    """Turn verbose yt-dlp trace errors into short, actionable user messages."""
+    msg = _safe_ascii(_strip_ansi(raw_err))
+    msg = re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?", "", msg).strip()
+    low = msg.lower()
+    if "sign in to confirm you're not a bot" in low or "confirm you are not a bot" in low:
+        if not has_cookies:
+            return (
+                "YouTube asked to verify you're not a bot. Open 'Import options' below, "
+                "select your browser under Cookies (e.g. Chrome or Edge where you're signed into YouTube), and retry."
+            )
+        return (
+            "YouTube rejected the session cookie. Make sure you are signed into YouTube "
+            "in that browser (close the browser first on Windows if Chromium locks its cookie file), then retry."
+        )
+    if "sign in to confirm your age" in low or "age-restricted" in low:
+        return (
+            "This YouTube video is age-restricted. Open 'Import options' below and select "
+            "a browser under Cookies where you are signed into YouTube."
+        )
+    if "private video" in low:
+        return "This video is set to Private on YouTube and cannot be imported unless you select signed-in browser cookies."
+    if "video unavailable" in low or "has been removed" in low or "account associated" in low:
+        return "This YouTube video is unavailable or has been removed."
+    if "members-only" in low or "join this channel" in low:
+        return "This is a members-only YouTube video."
+    if "live event will begin" in low or "premieres in" in low:
+        return "This YouTube premiere/live event has not started yet."
+    if "could not copy chrome cookie database" in low or "permission denied" in low and "cookie" in low:
+        return (
+            "Could not read browser cookies because the browser is locking its cookie database. "
+            "Close the browser completely (or try Firefox / no cookies) and retry."
+        )
+    if "failed to decrypt" in low and "dpapi" in low:
+        return (
+            "Could not unlock Chromium cookies on Windows. Try selecting Firefox under Cookies, "
+            "or leave Cookies on 'None' for public videos."
+        )
+    if ("javascript runtime" in low or "n challenge" in low or "js challenge" in low) and not has_js:
+        return (
+            "YouTube challenge solver requires a JS runtime (QuickJS, Deno, or Node.js). "
+            "Use the official ClipForge.exe build (bundles QuickJS) or install Deno/Node."
+        )
+    if "getaddrinfo failed" in low or "name or service not known" in low or "failed to resolve" in low or "timed out" in low:
+        return "Could not reach YouTube (network offline, blocked, or timed out). Check your internet connection and retry."
+    if len(msg) > 260:
+        msg = msg[:257].rstrip() + "..."
+    return msg or "Could not download video from this link."
+
+
+def _is_non_retryable_yt_error(raw_err):
+    low = _strip_ansi(raw_err).lower()
+    return any(tok in low for tok in (
+        "private video",
+        "video unavailable",
+        "has been removed",
+        "members-only",
+        "join this channel",
+        "live event will begin",
+        "premieres in",
+        "not a valid url",
+        "unsupported url",
+        "copyright claim",
+        "getaddrinfo failed",
+        "name or service not known",
+        "failed to resolve",
+        "could not copy chrome cookie database",
+    ))
+
+
+def _yt_base_opts(logf=None, cookies_from_browser=None, js_runtimes=None):
+    ensure_ssl_certs()
+
+    class _SafeLogger:
+        def debug(self, msg):
+            pass
+
+        def warning(self, msg):
+            if logf:
+                clean = _safe_ascii(_strip_ansi(msg))
+                if clean and "deprecated" not in clean.lower():
+                    logf(f"[yt-dlp] {clean[:240]}")
+
+        def error(self, msg):
+            if logf:
+                clean = _safe_ascii(_strip_ansi(msg))
+                if clean:
+                    logf(f"[yt-dlp] ERROR: {clean[:280]}")
+
+    opts = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": False,
+        "nocolor": True,
+        "socket_timeout": 25,
+        "retries": 4,
+        "fragment_retries": 4,
+        "extractor_retries": 2,
+        "logger": _SafeLogger(),
+        "remote_components": ["ejs:github"],
+    }
+    if js_runtimes:
+        opts["js_runtimes"] = js_runtimes
+    browser = str(cookies_from_browser or "").strip().lower()
+    if browser and browser in YOUTUBE_COOKIE_BROWSERS:
+        opts["cookiesfrombrowser"] = (browser,)
+    return opts
+
+
+def probe_youtube_url(url, cookies_from_browser=None):
+    """Fetch metadata for a YouTube (or public video) link without downloading it."""
+    norm_url = normalize_youtube_url(url)
+    try:
+        import yt_dlp
+    except ImportError as e:
+        raise RuntimeError(
+            "YouTube import requires yt-dlp. Install it with: pip install \"yt-dlp[default]\""
+        ) from e
+
+    js_rt = find_js_runtimes()
+    opts = _yt_base_opts(cookies_from_browser=cookies_from_browser, js_runtimes=js_rt)
+    opts.update({
+        "skip_download": True,
+        "socket_timeout": 15,
+        "retries": 1,
+        "extractor_retries": 1,
+    })
+    last_err = None
+    attempts = [
+        None,
+        {"youtube": {"player_client": ["android", "web_safari"]}},
+    ]
+    for ext_args in attempts:
+        run_opts = dict(opts)
+        if ext_args:
+            run_opts["extractor_args"] = ext_args
+        try:
+            with yt_dlp.YoutubeDL(run_opts) as ydl:
+                info = ydl.extract_info(norm_url, download=False)
+            if not info:
+                raise RuntimeError("No video metadata returned.")
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = next((e for e in info["entries"] if e), info)
+            dur = float(info.get("duration") or 0.0)
+            vid = info.get("id") or extract_youtube_id(norm_url) or ""
+            thumb = info.get("thumbnail") or (
+                f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid and "youtube" in norm_url else ""
+            )
+            return {
+                "url": norm_url,
+                "video_id": vid,
+                "title": str(info.get("title") or "Untitled video"),
+                "channel": str(info.get("channel") or info.get("uploader") or ""),
+                "duration": dur,
+                "duration_str": fmt_mmss(dur) if dur > 0 else "",
+                "thumbnail": thumb,
+                "view_count": info.get("view_count"),
+                "is_live": bool(info.get("is_live")),
+                "extractor": str(info.get("extractor_key") or info.get("extractor") or ""),
+            }
+        except Exception as e:
+            last_err = e
+            if _is_non_retryable_yt_error(str(e)):
+                break
+    raise RuntimeError(
+        _format_ytdlp_error(last_err, has_cookies=bool(cookies_from_browser), has_js=bool(js_rt))
+    ) from last_err
+
+
+def _remux_to_mp4(src_path, ff, logf=print):
+    """Ensure downloaded container is a browser-friendly MP4 file."""
+    ext = os.path.splitext(src_path)[1].lower()
+    if ext == ".mp4":
+        return src_path
+    if not ff or not os.path.isfile(ff):
+        return src_path
+    out_mp4 = os.path.splitext(src_path)[0] + ".mp4"
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    # Fast stream-copy first
+    r = subprocess.run(
+        [ff, "-y", "-i", src_path, "-c", "copy", "-movflags", "+faststart", out_mp4],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=creationflags,
+    )
+    if r.returncode == 0 and os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0:
+        try:
+            os.remove(src_path)
+        except OSError:
+            pass
+        return out_mp4
+    # Fallback transcode to H.264/AAC MP4 (handles vp9/opus webm)
+    logf("Converting downloaded stream to compatible H.264 MP4...")
+    r2 = subprocess.run(
+        [
+            ff, "-y", "-i", src_path,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out_mp4,
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        creationflags=creationflags,
+    )
+    if r2.returncode == 0 and os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0:
+        try:
+            os.remove(src_path)
+        except OSError:
+            pass
+        return out_mp4
+    return src_path
+
+
+def download_youtube_url(url, out_dir, logf=print, progress_cb=None, cancel_event=None,
+                         quality="1080p", cookies_from_browser=None):
+    """Download a public YouTube (or yt-dlp supported) video with multi-client fallbacks."""
+    norm_url = normalize_youtube_url(url)
     try:
         import yt_dlp
     except ImportError as e:
         raise RuntimeError(
             "YouTube import requires yt-dlp (not installed). "
-            "Install it with 'pip install yt-dlp' or drop a local video file."
+            "Install it with 'pip install \"yt-dlp[default]\"' or drop a local video file."
         ) from e
 
     os.makedirs(out_dir, exist_ok=True)
     ff = None
+    ff_loc = None
     try:
         ff = get_ffmpeg()
+        ff_loc = _ensure_ytdlp_ffmpeg(ff, out_dir)
     except Exception:
-        pass
+        ff = None
+        ff_loc = None
 
-    final_files = []
+    js_rt = find_js_runtimes()
+    if js_rt:
+        logf(f"YouTube JS runtimes available: {', '.join(js_rt.keys())}")
+    else:
+        logf("No external JS runtime found; using fallback YouTube player clients.")
 
-    def _hook(d):
+    q = str(quality or "1080p").strip().lower()
+    if q not in YOUTUBE_QUALITIES:
+        q = "1080p"
+    max_h = {"480p": 480, "720p": 720, "1080p": 1080}.get(q)
+
+    if ff_loc:
+        if max_h:
+            fmt_primary = (
+                f"bestvideo[vcodec^=avc1][height<={max_h}]+bestaudio[ext=m4a]/"
+                f"bestvideo[ext=mp4][height<={max_h}]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={max_h}]+bestaudio/"
+                f"best[ext=mp4][height<={max_h}]/best[height<={max_h}]/best"
+            )
+            fmt_simple = f"best[ext=mp4][height<={max_h}]/best[height<={max_h}]/best"
+        else:
+            fmt_primary = (
+                "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo+bestaudio/best[ext=mp4]/best"
+            )
+            fmt_simple = "best[ext=mp4]/best"
+    else:
+        # Without ffmpeg we can only pick pre-muxed progressive streams
+        fmt_primary = f"best[ext=mp4][height<={max_h}]/best[ext=mp4]/best" if max_h else "best[ext=mp4]/best"
+        fmt_simple = "best[ext=mp4]/best"
+
+    def _fmt_speed(bps):
+        if not bps or bps <= 0:
+            return ""
+        mb = bps / (1024.0 * 1024.0)
+        return f"{mb:.1f} MB/s" if mb >= 1.0 else f"{bps / 1024.0:.0f} KB/s"
+
+    # Build ordered retry strategies so YouTube downloads succeed even if one client hits SABR/EJS limits
+    is_yt = bool(extract_youtube_id(norm_url) or (urllib.parse.urlparse(norm_url).hostname or "").lower() in _YT_HOSTS)
+    if is_yt:
+        strategies = [
+            ("default", fmt_primary, None),
+            ("android/web_safari", fmt_primary, {"youtube": {"player_client": ["android", "web_safari"]}}),
+            ("tv/mweb/ios", fmt_simple, {"youtube": {"player_client": ["tv_embedded", "mweb", "ios"]}}),
+        ]
+    else:
+        strategies = [
+            ("default", fmt_primary, None),
+            ("fallback", fmt_simple, None),
+        ]
+
+    logf(f"Downloading video ({q}) from URL: {norm_url}")
+    last_err = None
+
+    for idx, (label, fmt_str, ext_args) in enumerate(strategies, 1):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Cancelled by user.")
-        st = d.get("status")
-        if st == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            done = d.get("downloaded_bytes") or 0
-            if total and progress_cb:
-                pct = min(99, int(done * 100 / total))
-                progress_cb(pct, f"Downloading video... {pct}%")
-        elif st == "finished":
-            fn = d.get("filename")
-            if fn:
-                final_files.append(fn)
+
+        final_files = []
+        stream_idx = [0]
+
+        def _hook(d):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            st = d.get("status")
+            if st == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                done = d.get("downloaded_bytes") or 0
+                if total and progress_cb:
+                    pct_raw = min(100.0, done * 100.0 / float(total))
+                    # Map stream downloads into 8..92% range smoothly
+                    pct = max(8, min(92, int(8 + pct_raw * 0.84)))
+                    spd = _fmt_speed(d.get("speed"))
+                    eta = d.get("eta")
+                    extras = []
+                    if spd:
+                        extras.append(spd)
+                    if eta is not None and eta >= 0:
+                        extras.append(f"ETA {fmt_mmss(eta)}")
+                    suffix = f" ({', '.join(extras)})" if extras else ""
+                    what = "audio" if stream_idx[0] >= 1 else "video"
+                    progress_cb(pct, f"Downloading {what}... {int(pct_raw)}%{suffix}")
+            elif st == "finished":
+                fn = d.get("filename")
+                if fn:
+                    final_files.append(fn)
+                stream_idx[0] += 1
+                if progress_cb:
+                    progress_cb(94, "Merging video and audio into MP4...")
+
+        def _pp_hook(d):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled by user.")
+            if d.get("status") == "finished":
+                fp = (d.get("info_dict") or {}).get("filepath")
+                if fp:
+                    final_files.append(fp)
+
+        opts = _yt_base_opts(
+            logf=logf,
+            cookies_from_browser=cookies_from_browser,
+            js_runtimes=js_rt,
+        )
+        opts.update({
+            "format": fmt_str,
+            "outtmpl": os.path.join(out_dir, "%(title).60s_%(id)s.%(ext)s"),
+            "restrictfilenames": True,
+            "overwrites": False,
+            "continuedl": True,
+            "concurrent_fragment_downloads": 3,
+            "progress_hooks": [_hook],
+            "postprocessor_hooks": [_pp_hook],
+        })
+        if ff_loc:
+            opts["ffmpeg_location"] = ff_loc
+            opts["merge_output_format"] = "mp4"
+        if ext_args:
+            opts["extractor_args"] = ext_args
+
+        if idx > 1:
+            logf(f"Retrying YouTube download with fallback client ({label})...")
             if progress_cb:
-                progress_cb(99, "Finalizing MP4...")
+                progress_cb(6, f"Retrying via fallback client ({label})...")
 
-    opts = {
-        "format": "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-        "merge_output_format": "mp4",
-        "outtmpl": os.path.join(out_dir, "%(title).60s_%(id)s.%(ext)s"),
-        "restrictfilenames": True,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "progress_hooks": [_hook],
-    }
-    if ff:
-        opts["ffmpeg_location"] = os.path.dirname(ff)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(norm_url, download=False)
+                if info and info.get("is_live"):
+                    raise ValueError(
+                        "This video is currently live. Wait for the stream to finish, "
+                        "or paste a completed YouTube video / VOD link."
+                    )
+                if info and progress_cb:
+                    ttl = _safe_ascii(info.get("title") or "video")[:52]
+                    progress_cb(8, f"Found: {ttl}")
+                info = ydl.extract_info(norm_url, download=True)
+                if info and info.get("_type") == "playlist" and info.get("entries"):
+                    info = next((e for e in info["entries"] if e), info)
 
-    logf(f"Downloading public video from URL: {url}")
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        path = ydl.prepare_filename(info)
-        mp4 = os.path.splitext(path)[0] + ".mp4"
-        if os.path.isfile(mp4):
-            return mp4, info.get("title") or os.path.basename(mp4)
-        if os.path.isfile(path):
-            return path, info.get("title") or os.path.basename(path)
-        for fn in reversed(final_files):
-            if os.path.isfile(fn):
-                return fn, info.get("title") or os.path.basename(fn)
-    raise RuntimeError("Download finished but output video file could not be found.")
+                chosen = None
+                req_dls = (info or {}).get("requested_downloads") or []
+                for rd in req_dls:
+                    cand = rd.get("filepath")
+                    if cand and os.path.isfile(cand):
+                        chosen = cand
+                        break
+                if not chosen and info:
+                    path = ydl.prepare_filename(info)
+                    mp4 = os.path.splitext(path)[0] + ".mp4"
+                    for cand in (mp4, path):
+                        if os.path.isfile(cand):
+                            chosen = cand
+                            break
+                if not chosen:
+                    for fn in reversed(final_files):
+                        if os.path.isfile(fn) and not fn.endswith((".part", ".ytdl")):
+                            chosen = fn
+                            break
+                if not chosen:
+                    raise RuntimeError("Download finished but output video file could not be found.")
+
+                if progress_cb:
+                    progress_cb(97, "Finalizing MP4 for Studio...")
+                chosen = _remux_to_mp4(chosen, ff, logf=logf)
+                title = str((info or {}).get("title") or os.path.basename(chosen))
+                logf(f"Downloaded ready: {_safe_ascii(title)} -> {os.path.basename(chosen)}")
+                return chosen, title
+        except InterruptedError:
+            raise
+        except ValueError:
+            raise
+        except Exception as e:
+            last_err = e
+            logf(f"Attempt {idx} ({label}) failed: {_safe_ascii(_strip_ansi(e))[:220]}")
+            if _is_non_retryable_yt_error(str(e)):
+                break
+
+    raise RuntimeError(
+        _format_ytdlp_error(last_err, has_cookies=bool(cookies_from_browser), has_js=bool(js_rt))
+    ) from last_err
 
 
 # --------------------------------------------------------------------------- #
@@ -2502,7 +3045,7 @@ def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
                  punch_zoom=False, hook_teaser=False, loudnorm=True,
                  quality="1080p", export_srt=True, export_xml=False,
                  export_caption_txt=True, cam_corner="bottom-right",
-                 crop_offset=0.0):
+                 crop_offset=0.0, cookies_from_browser=None):
     """End-to-end headless CLI pipeline (backward-compatible signature)."""
     os.makedirs(outdir, exist_ok=True)
     mode = normalize_reframe(reframe, vertical=vertical, smart_crop=smart_crop)
@@ -2527,8 +3070,16 @@ def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
 
     work_dir = tempfile.mkdtemp(prefix="clipforge_cli_")
     try:
+        video_src = inp
+        if not os.path.isfile(str(inp or "")) and is_video_url(inp):
+            yt_dir = os.path.join(work_dir, "youtube")
+            logf(f"[0/4] Importing video link: {inp}")
+            video_src, _yt_title = download_youtube_url(
+                inp, yt_dir, logf=logf, cancel_event=cancel_event,
+                quality=quality, cookies_from_browser=cookies_from_browser,
+            )
         proj = analyze_video(
-            inp, model=model, clips=clips, min_len=min_len, max_len=max_len,
+            video_src, model=model, clips=clips, min_len=min_len, max_len=max_len,
             language=language, topic_prompt=topic_prompt,
             range_start=range_start, range_end=range_end,
             use_vad=use_vad, logf=logf, cancel_event=cancel_event,

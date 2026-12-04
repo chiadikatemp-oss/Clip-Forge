@@ -284,10 +284,29 @@ def _build_demo_project():
 
 
 def _check_capabilities():
-    caps = {"yt_dlp": False, "native_dialog": False, "ffmpeg": False, "whisper": False}
+    caps = {
+        "yt_dlp": False,
+        "yt_dlp_ejs": False,
+        "js_runtime": None,
+        "js_runtimes": [],
+        "native_dialog": False,
+        "ffmpeg": False,
+        "whisper": False,
+    }
     try:
         __import__("yt_dlp")
         caps["yt_dlp"] = True
+    except Exception:
+        pass
+    try:
+        __import__("yt_dlp_ejs")
+        caps["yt_dlp_ejs"] = True
+    except Exception:
+        pass
+    try:
+        rts = list(eng.find_js_runtimes().keys())
+        caps["js_runtimes"] = rts
+        caps["js_runtime"] = rts[0] if rts else None
     except Exception:
         pass
     try:
@@ -508,7 +527,7 @@ def make_handler(state: StudioState, studio_dir: str):
             out["logo_url"] = f"/api/brand/logo?v={int(os.path.getmtime(lp))}" if out["has_logo"] else ""
             return out
 
-        def _set_selected_video(self, video_path):
+        def _set_selected_video(self, video_path, display_name=None, source_url=None):
             abs_p = os.path.abspath(video_path)
             if not os.path.isfile(abs_p):
                 raise FileNotFoundError(f"File not found: {video_path}")
@@ -518,16 +537,26 @@ def make_handler(state: StudioState, studio_dir: str):
             except Exception:
                 pass
             tok = state.register_file(abs_p)
+            if source_url:
+                home = os.path.expanduser("~")
+                vid_dir = os.path.join(home, "Videos") if os.path.isdir(os.path.join(home, "Videos")) else (
+                    os.path.join(home, "Downloads") if os.path.isdir(os.path.join(home, "Downloads")) else os.path.dirname(abs_p)
+                )
+                default_out = os.path.join(vid_dir, "ClipForge_Clips")
+            else:
+                default_out = os.path.join(os.path.dirname(abs_p), "clips")
             info = {
                 "path": abs_p,
-                "name": os.path.basename(abs_p),
+                "name": str(display_name).strip() if display_name else os.path.basename(abs_p),
+                "filename": os.path.basename(abs_p),
+                "source_url": source_url or "",
                 "size": os.path.getsize(abs_p),
                 "duration": round(dur, 3),
                 "width": w,
                 "height": h,
                 "token": tok,
                 "url": f"/api/media/{tok}",
-                "default_outdir": os.path.join(os.path.dirname(abs_p), "clips"),
+                "default_outdir": default_out,
             }
             with state.lock:
                 state.selected_video = info
@@ -637,21 +666,52 @@ def make_handler(state: StudioState, studio_dir: str):
                         state.project = _build_demo_project()
                     return self._send_json({"project": state.serialize_project()})
 
+                if path == "/api/youtube/info":
+                    body = self._read_json()
+                    raw_url = str(body.get("url") or "").strip()
+                    browser = str(body.get("cookies_from_browser") or "").strip().lower()
+                    if browser not in eng.YOUTUBE_COOKIE_BROWSERS:
+                        browser = ""
+                    try:
+                        norm_url = eng.normalize_youtube_url(raw_url)
+                    except ValueError as ve:
+                        return self._send_json({"error": str(ve)}, 400)
+                    try:
+                        meta = eng.probe_youtube_url(norm_url, cookies_from_browser=browser or None)
+                        return self._send_json({"info": meta})
+                    except Exception as e:
+                        return self._send_json({"error": str(e)}, 400)
+
                 if path == "/api/youtube":
                     body = self._read_json()
-                    url = str(body.get("url") or "").strip()
-                    job = state.new_job("youtube", "Import from URL")
+                    raw_url = str(body.get("url") or "").strip()
+                    quality = str(body.get("quality") or "1080p").strip().lower()
+                    if quality not in eng.YOUTUBE_QUALITIES:
+                        quality = "1080p"
+                    browser = str(body.get("cookies_from_browser") or "").strip().lower()
+                    if browser not in eng.YOUTUBE_COOKIE_BROWSERS:
+                        browser = ""
+                    try:
+                        norm_url = eng.normalize_youtube_url(raw_url)
+                    except ValueError as ve:
+                        return self._send_json({"error": str(ve)}, 400)
+
+                    job = state.new_job("youtube", "Import from YouTube")
 
                     def _run_yt():
                         try:
-                            state.job_progress(job, 5, "Fetching video info...")
+                            state.job_progress(job, 4, "Fetching video info...")
                             fp, title = eng.download_youtube_url(
-                                url, state.yt_dir,
+                                norm_url, state.yt_dir,
                                 logf=lambda m: state.job_log(job, m),
                                 progress_cb=lambda p, s: state.job_progress(job, p, s),
                                 cancel_event=job["cancel_event"],
+                                quality=quality,
+                                cookies_from_browser=browser or None,
                             )
-                            info = self._set_selected_video(fp)
+                            info = self._set_selected_video(
+                                fp, display_name=title, source_url=norm_url,
+                            )
                             with state.lock:
                                 job["status"] = "done"
                                 job["progress"] = 100
@@ -661,7 +721,7 @@ def make_handler(state: StudioState, studio_dir: str):
                         except InterruptedError:
                             with state.lock:
                                 job["status"] = "cancelled"
-                                job["stage"] = "Cancelled"
+                                job["stage"] = "Import cancelled"
                                 job["finished_at"] = time.time()
                         except Exception as e:
                             with state.lock:
@@ -1034,6 +1094,7 @@ def _open_desktop_window(url):
 
 
 def start_studio(host="127.0.0.1", port=0, open_browser=True):
+    eng.ensure_ssl_certs()
     studio_dir = get_studio_dir()
     if not os.path.isdir(studio_dir):
         raise RuntimeError(f"Missing studio UI directory: {studio_dir}")

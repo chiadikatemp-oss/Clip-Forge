@@ -23,6 +23,7 @@
     selectedWordIdx: null,
     activeJobId: null,
     activeExportJobId: null,
+    ytJobId: null,
     playing: false,
     demoTime: 0,
     demoRaf: null,
@@ -224,50 +225,121 @@
     xhr.send(file);
   }
 
-  async function importYoutubeUrl() {
-    const url = $("yt-url").value.trim();
+  function setYtStatus(msg, cls = "") {
     const st = $("yt-status");
-    if (!url) {
-      st.textContent = "Paste a public YouTube link first.";
-      st.className = "inline-status err";
+    if (!msg) {
+      st.textContent = "";
+      st.className = "inline-status hidden";
       return;
     }
-    $("btn-yt-import").disabled = true;
-    st.textContent = "Starting download...";
-    st.className = "inline-status";
+    st.textContent = msg;
+    st.className = cls ? `inline-status ${cls}` : "inline-status";
+  }
+
+  function setYtBusy(busy, pct = 0) {
+    $("btn-yt-import").disabled = busy;
+    $("btn-yt-import").textContent = busy ? "Importing..." : "Import link";
+    $("btn-yt-cancel").classList.toggle("hidden", !busy);
+    $("yt-progress-wrap").classList.toggle("hidden", !busy);
+    if (busy) {
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      $("yt-prog-bar").style.width = `${clamped}%`;
+      $("yt-prog-pct").textContent = `${Math.round(clamped)}%`;
+    }
+  }
+
+  async function importYoutubeUrl() {
+    const url = $("yt-url").value.trim();
+    if (!url) {
+      setYtStatus("Paste a YouTube link first (e.g. https://youtube.com/watch?v=... or youtu.be/...).", "err");
+      $("yt-url").focus();
+      return null;
+    }
+    if (state.ytJobId) {
+      toast("A link import is already running.");
+      return null;
+    }
+    const quality = ($("yt-quality") && $("yt-quality").value) || "1080p";
+    const cookies = ($("yt-cookies") && $("yt-cookies").value) || "";
+    setYtBusy(true, 4);
+    setYtStatus("Connecting to YouTube & fetching video info...");
+
     try {
       const { job } = await api("/api/youtube", {
         method: "POST",
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, quality, cookies_from_browser: cookies }),
       });
-      const poll = async () => {
-        const j = await api(`/api/jobs/${job.id}`);
-        st.textContent = j.stage || "Downloading...";
-        if (j.status === "running") {
-          setTimeout(poll, 700);
-        } else if (j.status === "done" && j.result && j.result.video) {
-          renderSelectedVideo(j.result.video);
-          st.textContent = `Ready: ${j.result.video.name}`;
-          toast("Video imported and ready to clip!", "ok");
-          $("btn-yt-import").disabled = false;
-        } else {
-          st.textContent = j.error || "Could not import URL.";
-          st.className = "inline-status err";
-          $("btn-yt-import").disabled = false;
-        }
-      };
-      poll();
+      state.ytJobId = job.id;
+
+      return await new Promise((resolve) => {
+        let retries = 0;
+        const poll = async () => {
+          try {
+            const j = await api(`/api/jobs/${job.id}`);
+            retries = 0;
+            setYtBusy(true, j.progress || 5);
+            setYtStatus(j.stage || "Downloading video...");
+            if (j.status === "running") {
+              setTimeout(poll, 650);
+              return;
+            }
+            state.ytJobId = null;
+            setYtBusy(false);
+            if (j.status === "done" && j.result && j.result.video) {
+              renderSelectedVideo(j.result.video);
+              setYtStatus(`Imported: ${j.result.video.name}`);
+              toast("YouTube video imported and ready to clip!", "ok");
+              resolve(j.result.video);
+            } else if (j.status === "cancelled") {
+              setYtStatus("Import cancelled.", "warn");
+              resolve(null);
+            } else {
+              const errMsg = j.error || "Could not import URL.";
+              setYtStatus(errMsg, "err");
+              if (/cookies/i.test(errMsg) && $("yt-opts-details")) {
+                $("yt-opts-details").open = true;
+              }
+              resolve(null);
+            }
+          } catch (pollErr) {
+            retries += 1;
+            if (retries <= 4) {
+              setTimeout(poll, 1200);
+              return;
+            }
+            state.ytJobId = null;
+            setYtBusy(false);
+            setYtStatus(pollErr.message || "Lost connection while downloading.", "err");
+            resolve(null);
+          }
+        };
+        poll();
+      });
     } catch (err) {
-      st.textContent = err.message;
-      st.className = "inline-status err";
-      $("btn-yt-import").disabled = false;
+      state.ytJobId = null;
+      setYtBusy(false);
+      setYtStatus(err.message || "Could not start YouTube import.", "err");
+      return null;
     }
+  }
+
+  async function cancelYoutubeImport() {
+    if (!state.ytJobId) return;
+    $("btn-yt-cancel").disabled = true;
+    setYtStatus("Cancelling download...", "warn");
+    await api(`/api/jobs/${state.ytJobId}/cancel`, { method: "POST" }).catch(() => {});
+    $("btn-yt-cancel").disabled = false;
   }
 
   // ---------------- Analysis Job ----------------
   async function startAnalysis() {
+    const pastedUrl = $("yt-url").value.trim();
+    if (!state.selectedVideo && pastedUrl) {
+      const imported = await importYoutubeUrl();
+      if (!imported) return;
+    }
     if (!state.selectedVideo) {
-      toast("Choose or drop a video file first.", "err");
+      toast("Choose a video file or paste a YouTube link first.", "err");
       chooseVideoFile();
       return;
     }
@@ -1405,6 +1477,16 @@
     });
 
     $("btn-yt-import").addEventListener("click", importYoutubeUrl);
+    $("btn-yt-cancel").addEventListener("click", cancelYoutubeImport);
+    $("yt-url").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        importYoutubeUrl();
+      }
+    });
+    $("yt-url").addEventListener("input", () => {
+      if ($("yt-status").classList.contains("err")) setYtStatus("");
+    });
     $("btn-find-clips").addEventListener("click", startAnalysis);
 
     // Cancel analysis

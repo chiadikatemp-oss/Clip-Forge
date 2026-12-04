@@ -28,6 +28,8 @@ from clipforge_engine import (  # noqa: F401
     LANGUAGES,
     REFRAME_ALIASES,
     REFRAME_CHOICES,
+    YOUTUBE_COOKIE_BROWSERS,
+    YOUTUBE_QUALITIES,
     analyze_faces,
     analyze_video,
     build_ass,
@@ -37,15 +39,22 @@ from clipforge_engine import (  # noqa: F401
     build_srt,
     detect_clip_niches,
     detect_face_x,
+    download_youtube_url,
+    ensure_ssl_certs,
     export_clip_bundle,
+    extract_youtube_id,
+    find_js_runtimes,
     fmt_mmss as _fmt_mmss,
     generate_hashtags,
     generate_social_caption,
     get_ffmpeg,
     hex_to_ass,
+    is_video_url,
     load_brand_kit,
     normalize_reframe,
+    normalize_youtube_url,
     probe,
+    probe_youtube_url,
     read_wav_mono,
     remap_words_to_timeline,
     render_clip,
@@ -91,7 +100,13 @@ def cli(argv=None):
     p.add_argument("--port", type=int, default=0, help="Studio server port (default: auto)")
     p.add_argument("--no-browser", action="store_true", help="Do not auto-open browser in studio mode")
 
-    p.add_argument("--input", "-i", help="Input video file path (CLI mode)")
+    p.add_argument("--input", "-i", help="Input video file path or YouTube URL (CLI mode)")
+    p.add_argument("--url", help="Public YouTube (or yt-dlp supported) video URL to import & clip")
+    p.add_argument(
+        "--cookies-from-browser", default="",
+        choices=[b for b in YOUTUBE_COOKIE_BROWSERS],
+        help="Optional browser for YouTube cookies (e.g. chrome, edge, firefox, brave)",
+    )
     p.add_argument("--output", "-o", default="clips", help="Output folder (default: clips)")
     p.add_argument("--model", default="base", choices=["tiny", "base", "small", "medium"])
     p.add_argument("--language", default="auto", help="Spoken language code or 'auto' (default: auto)")
@@ -138,8 +153,10 @@ def cli(argv=None):
 
     a = p.parse_args(argv)
     _disable_win_quickedit()
+    ensure_ssl_certs()
 
-    if a.studio or not a.input:
+    src_input = a.url or a.input
+    if a.studio or not src_input:
         from clipforge_server import start_studio
         return start_studio(host=a.host, port=a.port, open_browser=not a.no_browser)
 
@@ -153,7 +170,7 @@ def cli(argv=None):
         reframe = "fit+blur"
 
     run_pipeline(
-        a.input, a.output,
+        src_input, a.output,
         model=a.model,
         clips=a.clips,
         min_len=a.min_len,
@@ -181,6 +198,7 @@ def cli(argv=None):
         export_caption_txt=not a.no_caption_txt,
         cam_corner=a.cam_corner,
         crop_offset=a.crop_offset,
+        cookies_from_browser=a.cookies_from_browser or None,
     )
     return 0
 

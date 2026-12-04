@@ -15,7 +15,7 @@ jobs:
       - name: Smoke test ClipForge.exe
         shell: python
         run: |
-          import hashlib, json, os, socket, subprocess, sys, tempfile, time, traceback, urllib.request
+          import hashlib, json, os, socket, subprocess, sys, tempfile, time, traceback, urllib.error, urllib.request
           import cv2
           import imageio_ffmpeg
 
@@ -39,6 +39,7 @@ jobs:
               r = subprocess.run([exe, "--help"], capture_output=True, text=True,
                                  encoding="utf-8", errors="replace", check=True)
               assert "--reframe" in r.stdout and "--caption-style" in r.stdout
+              assert "--url" in r.stdout and "--cookies-from-browser" in r.stdout
 
               # 2. Verify embedded Studio HTTP server + static UI + demo API inside frozen .exe
               with socket.socket() as sk:
@@ -62,6 +63,26 @@ jobs:
                           time.sleep(0.5)
                   if not ready:
                       raise RuntimeError("Studio server failed to respond on /api/health")
+                  caps = h.get("capabilities") or {}
+                  assert caps.get("yt_dlp") is True, f"yt_dlp missing in frozen exe: {caps}"
+                  assert caps.get("yt_dlp_ejs") is True, f"yt_dlp_ejs missing in frozen exe: {caps}"
+                  assert "quickjs" in (caps.get("js_runtimes") or []), f"bundled quickjs missing in frozen exe: {caps}"
+                  yt_caps_note = f"YouTube(yt-dlp+EJS+{'/'.join(caps.get('js_runtimes', []))})"
+                  for bad_ep, bad_url in [
+                      ("/api/youtube", "javascript:alert(1)"),
+                      ("/api/youtube", ""),
+                      ("/api/youtube/info", "file:///C:/Windows/win.ini"),
+                  ]:
+                      breq = urllib.request.Request(
+                          base + bad_ep, method="POST",
+                          data=json.dumps({"url": bad_url}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"},
+                      )
+                      try:
+                          urllib.request.urlopen(breq, timeout=5)
+                          raise AssertionError(f"Expected 400 for {bad_ep} url={bad_url!r}")
+                      except urllib.error.HTTPError as he:
+                          assert he.code == 400, f"Expected 400, got {he.code}"
                   for path, needle in [
                       ("/", "ClipForge"),
                       ("/styles.css", ".preview-frame"),
@@ -185,7 +206,7 @@ jobs:
                   lang_line = next((l.strip() for l in r.stdout.splitlines() if "Language:" in l), "")
                   summary = (
                       f"ClipForge Studio v2 verified: {size_mb:.1f} MB | SHA-256: {digest} | "
-                      f"Studio UI+API OK | {lang_line} | {seg_line} | "
+                      f"Studio UI+API OK | {yt_caps_note} | {lang_line} | {seg_line} | "
                       f"fit+blur {fw}x{fh} (bg_mean={top_mean:.1f}, bg_lap={top_lap:.1f}<fg_lap={fg_lap:.1f}) | "
                       f"MP4+SRT+FCPXML+TXT OK | split-screen+hook-teaser+punch-zoom+box OK | screen-cam+glow OK"
                   )

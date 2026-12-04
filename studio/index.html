@@ -94,13 +94,52 @@
             </div>
           </div>
 
-          <!-- Optional YouTube URL import -->
-          <div class="or-divider"><span>or import a public link (owned or permitted videos only)</span></div>
-          <div class="url-row">
-            <input id="yt-url" type="url" class="input" placeholder="Paste public YouTube URL (https://youtube.com/watch?v=...)">
-            <button id="btn-yt-import" type="button" class="btn btn-secondary">Import</button>
+          <!-- YouTube / URL import -->
+          <div class="or-divider"><span>or paste a YouTube link</span></div>
+          <div class="yt-box">
+            <div class="url-row">
+              <div class="url-input-wrap">
+                <svg class="yt-icon" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+                  <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/>
+                </svg>
+                <input id="yt-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" class="input yt-input" placeholder="https://youtube.com/watch?v=...  or  youtu.be/...  or  /shorts/...">
+              </div>
+              <button id="btn-yt-import" type="button" class="btn btn-secondary">Import link</button>
+              <button id="btn-yt-cancel" type="button" class="btn btn-ghost hidden">Cancel</button>
+            </div>
+            <div class="yt-subrow">
+              <span class="muted tiny-txt">Supports watch, youtu.be, Shorts &amp; VOD links (press Enter or click Import)</span>
+              <details id="yt-opts-details" class="yt-opts-details">
+                <summary class="yt-opts-summary">Import options</summary>
+                <div class="yt-opts-panel">
+                  <label class="yt-opt-field">
+                    <span class="muted tiny-txt">Max quality</span>
+                    <select id="yt-quality" class="select select-xs">
+                      <option value="1080p" selected>1080p HD</option>
+                      <option value="720p">720p Fast</option>
+                      <option value="480p">480p Light</option>
+                      <option value="best">Best available</option>
+                    </select>
+                  </label>
+                  <label class="yt-opt-field">
+                    <span class="muted tiny-txt">Browser cookies <span class="muted">(if bot-checked / age-gated)</span></span>
+                    <select id="yt-cookies" class="select select-xs">
+                      <option value="" selected>None (public video)</option>
+                      <option value="chrome">Chrome</option>
+                      <option value="edge">Microsoft Edge</option>
+                      <option value="firefox">Firefox</option>
+                      <option value="brave">Brave</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+            </div>
+            <div id="yt-progress-wrap" class="yt-progress-wrap hidden">
+              <div class="progress-track"><div id="yt-prog-bar" class="progress-fill" style="width:0%"></div></div>
+              <span id="yt-prog-pct" class="muted tiny-txt yt-prog-pct">0%</span>
+            </div>
+            <div id="yt-status" class="inline-status hidden"></div>
           </div>
-          <div id="yt-status" class="inline-status hidden"></div>
 
           <!-- Topic / AI focus prompt -->
           <div class="prompt-row">
