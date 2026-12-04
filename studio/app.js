@@ -89,7 +89,7 @@
     el.textContent = msg;
     el.className = "toast" + (kind ? " " + kind : "");
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+    state.toastTimer = setTimeout(() => el.classList.add("hidden"), kind === "err" ? 6500 : 2800);
   }
 
   async function api(url, opts = {}) {
@@ -345,8 +345,13 @@
             if (j.status === "done" && j.result && j.result.video) {
               const v = j.result.video;
               renderSelectedVideo(v);
-              if (v.start_hint && !rangeStart && $("h-rstart") && !$("h-rstart").value.trim()) {
-                $("h-rstart").value = fmtTime(v.start_hint);
+              if ($("h-rstart")) {
+                if (v.start_hint && !rangeStart) {
+                  $("h-rstart").value = fmtTime(v.start_hint);
+                } else if (!rangeStart && state.lastAutoStartHint) {
+                  $("h-rstart").value = "";
+                }
+                state.lastAutoStartHint = Boolean(v.start_hint && !rangeStart);
               }
               const tag = v.source_kind === "twitch" ? "Twitch" : (v.source_kind === "youtube" ? "YouTube" : "Video");
               setYtStatus(`Imported (${tag}): ${v.name}`);
@@ -515,6 +520,8 @@
     state.project = proj;
     state.activeClipId = (proj.clips && proj.clips[0]) ? proj.clips[0].id : null;
     state.selectedWordIdx = null;
+    state.activeExportJobId = null;
+    resetExportButtons();
     $("btn-cancel-job").textContent = "Cancel";
 
     $("proj-filename").textContent = proj.video_name;
@@ -529,16 +536,20 @@
       vm.classList.add("hidden");
       vb.classList.add("hidden");
       va.classList.add("hidden");
+      vm.removeAttribute("src"); vm.load();
+      vb.removeAttribute("src"); vb.load();
+      va.removeAttribute("src"); va.load();
       dc.classList.remove("hidden");
       state.vidLoadedUrl = "";
     } else {
       dc.classList.add("hidden");
       vm.classList.remove("hidden");
-      vb.classList.remove("hidden");
       if (state.vidLoadedUrl !== proj.video_url) {
+        // Load primary video immediately; lazy-load secondary vb/va layers only when
+        // the active reframe mode actually uses them so browser HTTP/1.1 slots stay free.
         vm.src = proj.video_url;
-        vb.src = proj.video_url;
-        va.src = proj.video_url;
+        vb.removeAttribute("src"); vb.dataset.loadedUrl = ""; vb.load();
+        va.removeAttribute("src"); va.dataset.loadedUrl = ""; va.load();
         state.vidLoadedUrl = proj.video_url;
       }
     }
@@ -563,6 +574,13 @@
       const thumbHtml = c.has_thumb
         ? `<img class="cc-thumb" src="/api/thumb/${encodeURIComponent(c.id)}" alt="">`
         : `<div class="cc-thumb">#${c.rank}</div>`;
+      const ss = c.subscores;
+      const tip = ss
+        ? `Hook ${ss.hook} · Story ${ss.story} · Payoff ${ss.payoff} · Energy ${ss.energy} · Clarity ${ss.clarity}`
+        : `Editorial viral score: ${c.score}/100`;
+      const archHtml = c.archetype
+        ? `<span class="cc-arch">${escHtml(c.archetype)}</span>`
+        : "";
       return `
         <div class="clip-card${active}" data-cid="${escHtml(c.id)}">
           <button class="cc-del" data-del="${escHtml(c.id)}" title="Delete clip" type="button">×</button>
@@ -570,7 +588,8 @@
             ${thumbHtml}
             <div class="cc-meta">
               <div class="cc-badges">
-                <span class="score-badge ${scoreClass(c.score)}">${c.score}</span>
+                <span class="score-badge ${scoreClass(c.score)}" title="${escHtml(tip)}">${c.score}</span>
+                ${archHtml}
                 <span class="cc-time">${fmtTime(dur)} · ${fmtTime(c.start)}–${fmtTime(c.end)}</span>
               </div>
               <div class="cc-title">${escHtml(c.title)}</div>
@@ -853,9 +872,22 @@
     const posX = Math.max(0, Math.min(100, 50 + offset * 50));
 
     if (!isDemo()) {
+      const vb = $("vid-bg");
+      const vurl = (state.project && state.project.video_url) || "";
+      const needBg = rf === "fit+blur";
+      vb.classList.toggle("hidden", !needBg);
+      if (needBg && vurl && vb.dataset.loadedUrl !== vurl) {
+        vb.src = vurl;
+        vb.dataset.loadedUrl = vurl;
+      } else if (needBg && vb.readyState >= 1) {
+        try { vb.currentTime = vm.currentTime; } catch (_) {}
+      }
       const needAux = rf === "split-screen" || rf === "screen-cam";
       va.classList.toggle("hidden", !needAux);
-      if (needAux && va.readyState >= 1) {
+      if (needAux && vurl && va.dataset.loadedUrl !== vurl) {
+        va.src = vurl;
+        va.dataset.loadedUrl = vurl;
+      } else if (needAux && va.readyState >= 1) {
         try { va.currentTime = vm.currentTime; } catch (_) {}
       }
       if (rf === "screen-cam") {
@@ -1426,14 +1458,43 @@
   }
 
   // ---------------- Export ----------------
+  function renderExportError(msg, retryAll) {
+    const box = $("exp-results");
+    box.innerHTML = `
+      <div class="exp-error-box">
+        <div class="exp-error-title">Export could not complete</div>
+        <div class="exp-error-msg">${escHtml(msg || "Unknown error")}</div>
+        <button type="button" id="btn-exp-retry" class="btn btn-secondary btn-xs">Retry export</button>
+      </div>
+    `;
+    box.classList.remove("hidden");
+    const rbtn = $("btn-exp-retry");
+    if (rbtn) rbtn.addEventListener("click", () => startExport(Boolean(retryAll)));
+    try { box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
+  }
+
   async function startExport(all = false) {
     const clip = activeClip();
-    if (!state.project) return;
-    if (isDemo()) {
-      toast("Choose a real video file on Home to export MP4, SRT & XML.", "err");
+    if (!state.project) {
+      toast("Analyze a video first before exporting.", "err");
       return;
     }
-    if (!all && !clip) return;
+    if (isDemo()) {
+      toast("Choose a local video file or paste a YouTube/Twitch link on Home to export real MP4, SRT & XML.", "err");
+      return;
+    }
+    if (!all && !clip) {
+      toast("Select a clip first to export.", "err");
+      return;
+    }
+    if (all && (!state.project.clips || state.project.clips.length === 0)) {
+      toast("No clips available to export.", "err");
+      return;
+    }
+    // Pause preview playback so browser decoding/Range streams don't compete with FFmpeg or API calls
+    pausePlayback();
+    switchRightTab("export");
+
     const outdir = $("exp-outdir").value.trim() || state.project.default_outdir || "clips";
     const body = all ? { outdir } : { clip_id: clip.id, outdir, settings: clip.settings };
     $("btn-export-one").disabled = true;
@@ -1444,18 +1505,28 @@
     $("exp-stage").textContent = "Starting FFmpeg render...";
     $("exp-pct").textContent = "0%";
     $("exp-fill").style.width = "4%";
+    try { $("exp-progress").scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
 
     try {
-      const { job } = await api(all ? "/api/export-all" : "/api/export", {
+      const resp = await api(all ? "/api/export-all" : "/api/export", {
         method: "POST",
         body: JSON.stringify(body),
       });
-      state.activeExportJobId = job.id;
-      pollExportJob(job.id);
+      if (resp.outdir) {
+        $("exp-outdir").value = resp.outdir;
+        if (state.project) state.project.default_outdir = resp.outdir;
+        if (resp.used_fallback) {
+          toast(`Default folder unavailable; saving to ${resp.outdir}`);
+        }
+      }
+      state.activeExportJobId = resp.job.id;
+      pollExportJob(resp.job.id, 0, all);
     } catch (err) {
-      toast(err.message, "err");
+      const msg = (err && err.message) || "Could not start export.";
+      toast(msg, "err");
       resetExportButtons();
       $("exp-progress").classList.add("hidden");
+      renderExportError(msg, all);
     }
   }
 
@@ -1465,7 +1536,7 @@
     $("btn-nav-export-all").disabled = false;
   }
 
-  async function pollExportJob(jid, errCount = 0) {
+  async function pollExportJob(jid, errCount = 0, wasAll = false) {
     if (state.activeExportJobId !== jid) return;
     try {
       const j = await api(`/api/jobs/${jid}`, { timeoutMs: 12000 });
@@ -1474,30 +1545,39 @@
       $("exp-fill").style.width = `${Math.max(4, j.progress)}%`;
 
       if (j.status === "running") {
-        setTimeout(() => pollExportJob(jid, 0), 650);
+        setTimeout(() => pollExportJob(jid, 0, wasAll), 650);
       } else if (j.status === "done" && j.result) {
         state.activeExportJobId = null;
         resetExportButtons();
         $("exp-progress").classList.add("hidden");
         renderExportResults(j.result);
+        try { $("exp-results").scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (_) {}
         toast(`Exported ${j.result.exported.length} clip(s)!`, "ok");
       } else {
         state.activeExportJobId = null;
         resetExportButtons();
         $("exp-progress").classList.add("hidden");
-        toast(j.error || (j.status === "cancelled" ? "Export cancelled" : "Export failed"), j.status === "cancelled" ? "" : "err");
+        if (j.status === "cancelled") {
+          toast("Export cancelled");
+        } else {
+          const msg = j.error || "Export failed";
+          toast(msg, "err");
+          renderExportError(msg, wasAll);
+        }
       }
     } catch (_) {
       const nextErr = errCount + 1;
       if (nextErr <= 10) {
         if (nextErr >= 3) $("exp-stage").textContent = `Reconnecting (${nextErr}/10)...`;
-        setTimeout(() => pollExportJob(jid, nextErr), Math.min(3000, 900 * nextErr));
+        setTimeout(() => pollExportJob(jid, nextErr, wasAll), Math.min(3000, 900 * nextErr));
         return;
       }
       state.activeExportJobId = null;
       resetExportButtons();
       $("exp-progress").classList.add("hidden");
-      toast("Lost connection to local server during export.", "err");
+      const msg = "Lost connection to local server during export.";
+      toast(msg, "err");
+      renderExportError(msg, wasAll);
     }
   }
 

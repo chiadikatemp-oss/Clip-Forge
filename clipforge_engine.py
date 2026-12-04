@@ -37,30 +37,80 @@ _WHISPER_CACHE = {"key": None, "model": None}
 _FACE_CACHE = OrderedDict()   # (abs_path, mtime, round_start, round_end) -> dict
 _FACE_CACHE_MAX = 32
 _CASCADE_TLS = threading.local()
+_RENDER_TLS = threading.local()
 
 HOOK_RE = re.compile(
     r"(number one|number 1|secret|never|nobody|nothing|you won't believe|unbelievable|"
-    r"shocking|insane|crazy|wild|truth is|mistake|actually|here's why|how to|stop doing|"
-    r"most people|the reason|what happens|changed everything|turned out|biggest|"
-    r"million|billion|trillion|record|world's most|100%|zero|"
-    r"\$[\d,.]+|\d[\d,.]*(?:\s*(?:thousand|million|billion|percent|k|m|x|years?)\b|%| dollars?))",
+    r"shocking|insane|crazy|wild|truth is|hard truth|mistake|biggest mistake|actually|"
+    r"here's why|here's how|here's the thing|how to|stop doing|don't ever|most people|"
+    r"everyone thinks|the reason|what happens|changed everything|turned out|biggest|"
+    r"worst|best thing|unpopular opinion|hot take|listen carefully|real talk|"
+    r"wait a second|hold on|guess what|imagine if|no way|oh my god|clip that|"
+    r"million|billion|trillion|record|world's most|100%|zero|overnight|"
+    r"\$[\d,.]+|\d[\d,.]*(?:\s*(?:thousand|million|billion|percent|k|m|x|years?|days?|hours?|minutes?)\b|%|x\b| dollars?))",
     re.I,
 )
 
 PAYOFF_RE = re.compile(
-    r"(that's why|and that is|in the end|so basically|the takeaway|the lesson|"
-    r"turns out|which means|at the end of the day|so now|and suddenly|"
-    r"never again|completely changed|worked immediately|finally|that's how)",
+    r"(that's why|and that is|in the end|the takeaway|the lesson|the moral|"
+    r"turns out|which means|at the end of the day|and suddenly|out of nowhere|"
+    r"never again|completely changed|worked immediately|finally|that's how|"
+    r"moral of the story|remember this|that changed my|best decision|worst decision|"
+    r"saved my|blew my mind|game changer|from that day|and boom|let's go)",
     re.I,
 )
 
 SKIP_RE = re.compile(
     r"(don't forget to subscribe|like and subscribe|hit the bell|smash that like|"
-    r"today's sponsor|brought to you by|use code |link in the description|"
-    r"welcome back to the channel|before we get started|thanks for watching|"
-    r"check out our patreon|leave a comment below|see you in the next video)",
+    r"today's sponsor|sponsored by|brought to you by|use code |promo code|"
+    r"link in the description|welcome back to the channel|before we get started|"
+    r"thanks for watching|thank you for watching|check out our patreon|"
+    r"leave a comment below|see you in the next video|see you guys next time|"
+    r"thank you for the sub|thanks for the sub|thanks for the bits|"
+    r"gifted subs?|thank you for gifting|be right back|one second chat|audio check|mic check)",
     re.I,
 )
+
+CONTRAST_RE = re.compile(
+    r"\b(but|however|instead|except|until|yet|actually|plot twist|turns out|"
+    r"on the other hand|the problem is|the catch is|what they don't|meanwhile|"
+    r"even though|despite|contrary|versus|rather than)\b",
+    re.I,
+)
+
+EMOTION_RE = re.compile(
+    r"\b(afraid|fear|scared|terrified|regret|proud|obsessed|brutal|hilarious|"
+    r"broke|bankrupt|betrayed|viral|dream|nightmare|ruined|destroyed|saved|"
+    r"genius|genius|stupid|insane|unreal|heartbreaking|furious|angry|crying|"
+    r"laughing|panicking|clutch|legendary|embarrassing|awkward|painful|honest|"
+    r"grateful|shocked|stunned|addicted|toxic|dangerous|impossible|magical)\b",
+    re.I,
+)
+
+STORY_OPEN_RE = re.compile(
+    r"\b(one day|one night|one time|two years ago|three years ago|five years ago|"
+    r"ten years ago|last year|last week|back in \d{4}|when i was|i remember when|"
+    r"the moment|so i walked|i got a call|story time|funny story|true story)\b",
+    re.I,
+)
+
+LISTICLE_RE = re.compile(
+    r"\b((?:three|two|four|five|six|seven|2|3|4|5|6|7)\s+(?:things?|steps?|rules?|reasons?|tips?|ways?|habits?|mistakes?|secrets?|lessons?)|"
+    r"number\s+(?:one|two|three|four|five|1|2|3|4|5)|step\s+(?:one|two|three|1|2|3)|"
+    r"first(?:ly)?\b.{4,180}\bsecond(?:ly)?\b)",
+    re.I,
+)
+
+REACTION_RE = re.compile(
+    r"\b(no way|oh my god|omg|what the|bro|clip that|wait what|holy|let's go|"
+    r"shut up|are you kidding|you're joking|nah|insane|clutch|sheesh|wtf|lmao)\b",
+    re.I,
+)
+
+SOFT_FILLERS = {
+    "um", "uh", "umm", "uhh", "uhm", "erm", "er", "ah", "ahh", "hmm", "hm",
+    "like", "literally", "basically", "actually", "honestly", "obviously",
+}
 
 FILLER_WORDS = {
     "um", "uh", "umm", "uhh", "uhm", "erm", "er", "ah", "ahh", "hmm", "hm",
@@ -1069,9 +1119,10 @@ def _remux_to_mp4(src_path, ff, logf=print, cancel_event=None):
     out_mp4 = os.path.splitext(src_path)[0] + ".mp4"
     part_mp4 = out_mp4 + ".part.mp4"
     try:
-        # Fast stream-copy first
+        # Fast stream-copy first (normalize non-zero HLS/TS start timestamps to 0)
         rc, _o, _e = _run_subprocess_cancelable(
-            [ff, "-nostdin", "-y", "-i", src_path, "-c", "copy", "-movflags", "+faststart", part_mp4],
+            [ff, "-nostdin", "-y", "-i", src_path, "-c", "copy",
+             "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", part_mp4],
             cancel_event=cancel_event, timeout=600,
         )
         if rc == 0 and os.path.isfile(part_mp4) and os.path.getsize(part_mp4) > 0:
@@ -1551,25 +1602,58 @@ def _extract_topic_terms(topic_prompt):
     return [t for t in dict.fromkeys(tokens) if t not in STOPWORDS]
 
 
+_LEAD_FILLER_RE = re.compile(
+    r"^(?:(?:um+|uh+|ah+|erm+|hmm+|so yeah|yeah so|like i said|you know|i mean|"
+    r"so|well|yeah|okay|ok|alright|right|anyway|anyways|listen|look|like|basically|"
+    r"honestly|literally|and uh|and um)[\s,.:;-]+)+",
+    re.I,
+)
+
+
 def _make_title(text, idx):
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
         return f"Highlight Clip #{idx}"
     sents = re.split(r"(?<=[.!?])\s+", cleaned)
     best = ""
-    for s in sents:
-        s_clean = s.strip(" ,;:-")
-        if 4 <= len(s_clean.split()) <= 14:
-            if HOOK_RE.search(s_clean) or "?" in s_clean:
-                best = s_clean
-                break
-            if not best:
-                best = s_clean
+    best_sc = -1e9
+    for s_idx, s in enumerate(sents):
+        s_clean = _LEAD_FILLER_RE.sub("", s.strip(" ,;:-")).strip(" ,;:-")
+        wc = len(s_clean.split())
+        if wc < 3 or wc > 18:
+            continue
+        sc = 0.0
+        if 5 <= wc <= 12:
+            sc += 2.0
+        elif 4 <= wc <= 14:
+            sc += 1.0
+        if HOOK_RE.search(s_clean):
+            sc += 2.6
+        if "?" in s_clean:
+            sc += 2.1
+        if CONTRAST_RE.search(s_clean):
+            sc += 0.8
+        if EMOTION_RE.search(s_clean):
+            sc += 0.8
+        if LISTICLE_RE.search(s_clean):
+            sc += 2.2
+        if PAYOFF_RE.search(s_clean):
+            sc += 1.0
+        if s_idx == 0:
+            sc += 0.9
+        if s_clean.endswith((".", "!", "?")):
+            sc += 0.5
+        if sc > best_sc:
+            best_sc = sc
+            best = s_clean
     if not best:
-        words = cleaned.split()[:10]
+        stripped = _LEAD_FILLER_RE.sub("", cleaned).strip() or cleaned
+        words = stripped.split()[:11]
         best = " ".join(words)
-        if len(cleaned.split()) > 10:
-            best = best.rstrip(",;:-") + "..."
+        if len(stripped.split()) > 11:
+            best = _strip_dangling_tail(best) + "..."
+    elif len(best) > 74:
+        best = _strip_dangling_tail(best[:71].rsplit(" ", 1)[0]) + "..."
     best = best[0].upper() + best[1:] if best else f"Highlight Clip #{idx}"
     return best[:74].rstrip()
 
@@ -1579,10 +1663,11 @@ def _make_hook(first_text):
     if not cleaned:
         return "High-energy moment"
     first_sent = re.split(r"(?<=[.!?])\s+", cleaned)[0]
+    first_sent = _LEAD_FILLER_RE.sub("", first_sent).strip(" ,;:-") or first_sent
     words = first_sent.split()
-    if len(words) > 12:
-        return " ".join(words[:12]).rstrip(",;:-") + "..."
-    return first_sent
+    if len(words) > 13:
+        return _strip_dangling_tail(" ".join(words[:13])) + "..."
+    return first_sent[0].upper() + first_sent[1:] if first_sent else "High-energy moment"
 
 
 CAPTION_PLATFORMS = ["all", "tiktok", "reels", "shorts", "x", "linkedin"]
@@ -2193,186 +2278,748 @@ def _make_social_caption(title, hook, text, topic_prompt="", platform="all", ton
     )
 
 
-_NUM_HIT_RE = re.compile(r"(\$[\d,.]+|\b\d+[%kKmMbB]?\b)")
-_WEAK_OPEN_RE = re.compile(r"^(so yeah|like i said|anyway|and uh|um |uh )", re.I)
+_NUM_HIT_RE = re.compile(r"(\$[\d,.]+|\b\d+(?:[.,]\d+)?[%kKmMbBxX]?\b)")
+_WEAK_OPEN_RE = re.compile(
+    r"^(?:so yeah|yeah so|like i said|as i said|as i mentioned|going back to|"
+    r"speaking of that|anyway|anyways|and uh|and um|um\b|uh\b|yeah[,. ]|okay so|"
+    r"right so|which is why|which means|because of that|other than that)",
+    re.I,
+)
+_DANGLING_START_RE = re.compile(
+    r"^(?:and|but|or|so|because|also|however|though|although|then|yet|nor|"
+    r"which|that's why|therefore|plus|besides|instead|otherwise|still)\b",
+    re.I,
+)
+_PRONOUN_COLD_RE = re.compile(
+    r"^(?:he|she|they|them|him|her|his|their|it|those|these)\s+(?:said|told|did|was|were|is|are|had|got|went|just|also|really)\b",
+    re.I,
+)
+_SECOND_PERSON_RE = re.compile(r"\b(you|your|you're|you've|you'll|yourself)\b", re.I)
+_SENT_END_RE = re.compile(r"[.!?][\"')\]]*$")
+_DANGLING_END_WORDS = {
+    "and", "or", "but", "so", "because", "if", "when", "while", "where", "which",
+    "that", "who", "to", "of", "for", "with", "in", "on", "at", "by", "from",
+    "about", "into", "the", "a", "an", "my", "your", "our", "their", "his", "her",
+    "is", "are", "was", "were", "be", "have", "has", "had", "will", "would",
+    "can", "could", "should", "um", "uh", "like", "just", "very", "really",
+}
+_OPEN_FILLER_TOKENS = {"um", "uh", "umm", "uhh", "uhm", "erm", "er", "ah", "ahh", "hmm", "hm"}
+_STRONG_OPEN_CONJUNCTION_RE = re.compile(
+    r"^(?:but\s+(?:here's|the\s+truth|nobody|most\s+people|wait|what)|"
+    r"so\s+(?:here's|how|why|what)|and\s+that's\s+why)",
+    re.I,
+)
+
+
+def _content_tokens(text):
+    """Extract lowercase content tokens (excluding stopwords & short tokens) for cohesion."""
+    out = set()
+    for tok in re.findall(r"[a-zA-Z][a-zA-Z0-9']{2,}", (text or "").lower()):
+        t = tok.strip("'")
+        if len(t) >= 3 and t not in STOPWORDS and t not in SOFT_FILLERS:
+            out.add(t)
+    return out
+
+
+def _split_into_editorial_units(segs):
+    """Reconstruct sentence- and pause-aligned editorial units using word timestamps.
+
+    Whisper segments often lump the tail of one sentence together with the start of
+    the next topic. Splitting at exact sentence punctuation (.!?) and natural pauses
+    (>= 0.85s) lets score_windows() cut clean, self-contained clips without slicing
+    through words or starting on a stray 'um'/'uh'.
+    """
+    units = []
+    for s in segs:
+        st = float(s.get("start", 0.0))
+        en = float(s.get("end", st))
+        txt = (s.get("text") or "").strip()
+        wlist = s.get("words") or []
+        if not wlist:
+            units.append({
+                "start": st,
+                "end": max(st + 0.05, en),
+                "text": txt,
+                "words": [],
+                "clean_end": bool(_SENT_END_RE.search(txt)) if txt else True,
+            })
+            continue
+
+        buf = []
+        for idx_w, witem in enumerate(wlist):
+            ws, we, wt = float(witem[0]), float(witem[1]), str(witem[2]).strip()
+            if not wt:
+                continue
+            if buf:
+                gap = ws - float(buf[-1][1])
+                buf_dur = float(buf[-1][1]) - float(buf[0][0])
+                if gap >= 0.85 and len(buf) >= 3 and buf_dur >= 1.2:
+                    utxt = " ".join(x[2] for x in buf).strip()
+                    units.append({
+                        "start": float(buf[0][0]),
+                        "end": max(float(buf[0][0]) + 0.05, float(buf[-1][1])),
+                        "text": utxt,
+                        "words": buf,
+                        "clean_end": bool(_SENT_END_RE.search(utxt)),
+                    })
+                    buf = []
+            buf.append((ws, max(ws + 0.04, we), wt))
+            is_end_punct = bool(_SENT_END_RE.search(wt)) and not re.match(
+                r"^(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|e\.g|i\.e)\.$", wt, re.I
+            )
+            rem = len(wlist) - idx_w - 1
+            if is_end_punct and len(buf) >= 3 and rem >= 2:
+                utxt = " ".join(x[2] for x in buf).strip()
+                units.append({
+                    "start": float(buf[0][0]),
+                    "end": max(float(buf[0][0]) + 0.05, float(buf[-1][1])),
+                    "text": utxt,
+                    "words": buf,
+                    "clean_end": True,
+                })
+                buf = []
+        if buf:
+            utxt = " ".join(x[2] for x in buf).strip()
+            units.append({
+                "start": float(buf[0][0]),
+                "end": max(float(buf[0][0]) + 0.05, float(buf[-1][1])),
+                "text": utxt,
+                "words": buf,
+                "clean_end": bool(_SENT_END_RE.search(utxt)),
+            })
+
+    # Merge tiny trailing fragments (< 2 words and < 0.7s) onto neighbor if tightly spaced
+    merged = []
+    for u in units:
+        wc = len(u["text"].split())
+        if (
+            merged
+            and wc <= 2
+            and (u["end"] - u["start"]) < 0.75
+            and (u["start"] - merged[-1]["end"]) < 0.45
+            and not merged[-1]["clean_end"]
+        ):
+            prev = merged[-1]
+            prev["end"] = max(prev["end"], u["end"])
+            prev["text"] = (prev["text"] + " " + u["text"]).strip()
+            prev["words"] = list(prev["words"]) + list(u["words"])
+            prev["clean_end"] = u["clean_end"]
+        else:
+            merged.append(u)
+
+    # Precompute clean trimmed start timestamp if a unit opens with hesitation filler ('um'/'uh')
+    for u in merged:
+        trim_s = u["start"]
+        trim_txt = u["text"]
+        wl = u["words"]
+        if len(wl) >= 4:
+            drop = 0
+            while drop < min(2, len(wl) - 3):
+                core = re.sub(r"[^a-z]", "", wl[drop][2].lower())
+                if core in _OPEN_FILLER_TOKENS:
+                    drop += 1
+                else:
+                    break
+            if drop > 0:
+                trim_s = float(wl[drop][0])
+                trim_txt = " ".join(x[2] for x in wl[drop:]).strip()
+        u["trim_start"] = trim_s
+        u["trim_text"] = trim_txt
+    return merged
+
+
+def _classify_clip_archetype(text, first_text, has_q, has_list, has_story, has_react,
+                             has_contrast, has_num, payoff_strong, burst_rate):
+    """Assign a crisp editorial viral-clip archetype label."""
+    if has_list:
+        return "Listicle"
+    if has_story and payoff_strong:
+        return "Story Arc"
+    if has_react and burst_rate >= 0.14:
+        return "Hype Moment"
+    if has_q and (has_contrast or payoff_strong):
+        return "Q&A Breakdown"
+    if re.search(r"\b(unpopular opinion|hot take|wrong|myth|stop doing|don't ever|most people|mistake)\b", text, re.I):
+        return "Hot Take"
+    if re.search(r"\b(how to|here's how|step|tip|trick|rule|strategy|framework|do this)\b", text, re.I):
+        return "Actionable Tip"
+    if re.search(r"\b(truth is|hard truth|nobody tells|secret|reality is|warning|risk)\b", text, re.I):
+        return "Hard Truth"
+    if has_num and (has_contrast or payoff_strong):
+        return "Data Insight"
+    if has_story:
+        return "Storytime"
+    if has_q:
+        return "Curiosity Hook"
+    if burst_rate >= 0.18:
+        return "High Energy"
+    return "Key Insight"
 
 
 def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset=0.0, max_results=15):
-    """Score and rank non-overlapping candidate clip windows using O(1) prefix-sum audio stats."""
+    """Curate and rank well-constructed, self-contained viral clips using 3-act arc analysis.
+
+    Combines sentence/pause boundary reconstruction, cold-open hook quality,
+    standalone context checks, topic cohesion & loop closure, dynamic audio climax
+    profiling (O(1) prefix sums), WPM pacing, filler/dead-air penalties, and
+    MMR-style temporal + semantic diversity selection.
+    """
     import numpy as np
+    if not segs:
+        return []
+
+    units = _split_into_editorial_units(segs)
+    n = len(units)
+    if n == 0:
+        return []
+
     n_samples = len(data)
     global_rms = float(np.sqrt(np.mean(data * data))) + 1e-9 if n_samples else 1.0
     topic_terms = _extract_topic_terms(topic_prompt)
     off = float(time_offset or 0.0)
-    target_len = max(min_len, min(max_len, 40.0 if max_len >= 40 else (min_len + max_len) / 2.0))
-    inv_len_denom = 1.0 / max(12.0, target_len * 0.7)
+    span_start = units[0]["start"]
+    span_end = units[-1]["end"]
+    total_span = max(1.0, span_end - span_start)
 
-    # Precompute 50 ms frame-energy prefix sums once -> O(1) RMS and speech density per window
+    # Ideal viral short sweet spot adapts to requested min/max window
+    if min_len <= 32 <= max_len:
+        target_len = min(max_len, max(min_len, 38.0 if max_len >= 45 else 30.0))
+    else:
+        target_len = (min_len + max_len) * 0.5
+    inv_len_denom = 1.0 / max(11.0, (max_len - min_len) * 0.55)
+
+    # Precompute 50 ms audio energy, active speech, and excitement-burst prefix sums (O(1) queries)
     frame = max(1, int(sr) // 20) if sr else 1
     n_frames = n_samples // frame if n_samples >= frame else 0
     if n_frames > 0:
         frames_sq = data[:n_frames * frame].reshape(n_frames, frame)
         frame_mean_sq = np.mean(frames_sq * frames_sq, axis=1, dtype=np.float64)
+        frame_rms = np.sqrt(np.maximum(0.0, frame_mean_sq))
+        # Adaptive active & burst thresholds relative to actual recording level
+        active_thr = max(0.012, min(0.035, global_rms * 0.28))
+        burst_thr = max(active_thr * 2.5, global_rms * 1.55)
         sq_prefix = np.empty(n_frames + 1, dtype=np.float64)
         sq_prefix[0] = 0.0
         np.cumsum(frame_mean_sq, out=sq_prefix[1:])
+        rms_prefix = np.empty(n_frames + 1, dtype=np.float64)
+        rms_prefix[0] = 0.0
+        np.cumsum(frame_rms, out=rms_prefix[1:])
         active_prefix = np.empty(n_frames + 1, dtype=np.int32)
         active_prefix[0] = 0
-        np.cumsum((frame_mean_sq > (0.02 * 0.02)).astype(np.int32), out=active_prefix[1:])
+        np.cumsum((frame_rms > active_thr).astype(np.int32), out=active_prefix[1:])
+        burst_prefix = np.empty(n_frames + 1, dtype=np.int32)
+        burst_prefix[0] = 0
+        np.cumsum((frame_rms > burst_thr).astype(np.int32), out=burst_prefix[1:])
         inv_frame_s = float(sr) / float(frame)
     else:
-        sq_prefix = None
-        active_prefix = None
+        sq_prefix = rms_prefix = active_prefix = burst_prefix = None
         inv_frame_s = 0.0
 
-    n = len(segs)
-    if n == 0:
-        return []
+    def _audio_stats(ta, tb):
+        if n_frames <= 0 or tb <= ta:
+            return 0.0, 0.0, 0.0, 0.0
+        fa = max(0, min(n_frames, int((ta - off) * inv_frame_s)))
+        fb = max(fa, min(n_frames, int((tb - off) * inv_frame_s)))
+        cnt = fb - fa
+        if cnt <= 0:
+            r = min(2.0, rms_range(data, sr, ta - off, tb - off) / global_rms)
+            return r, 0.0, 0.0, 0.0
+        mean_sq = max(0.0, (sq_prefix[fb] - sq_prefix[fa]) / cnt)
+        mean_rms = max(0.0, (rms_prefix[fb] - rms_prefix[fa]) / cnt)
+        rms_val = math.sqrt(mean_sq)
+        energy = min(2.0, rms_val / global_rms)
+        # Dynamic variance (crest/contrast) rewards punchy animated delivery over flat drone
+        var_ratio = math.sqrt(max(0.0, mean_sq - mean_rms * mean_rms)) / (mean_rms + 1e-6)
+        dens = (active_prefix[fb] - active_prefix[fa]) / float(cnt)
+        burst = (burst_prefix[fb] - burst_prefix[fa]) / float(cnt)
+        return energy, dens, burst, min(1.5, var_ratio)
 
-    # Precompute per-segment text features once (avoids O(n^2) repeated regex scanning)
-    seg_starts = [s["start"] for s in segs]
-    seg_ends = [s["end"] for s in segs]
-    seg_texts = [s["text"] for s in segs]
-    seg_words_p = [0] * (n + 1)
-    seg_hooks_p = [0] * (n + 1)
-    seg_payoff_p = [0] * (n + 1)
-    seg_q_p = [0] * (n + 1)
-    seg_num_p = [0] * (n + 1)
-    seg_skip_p = [0] * (n + 1)
-    seg_open_hook = [0.0] * n
-    seg_payoff_last = [False] * n
-    seg_weak_open = [0.0] * n
+    # Precompute per-unit rhetorical, structural, and lexical features once (O(n))
+    u_starts = [u["start"] for u in units]
+    u_trim_starts = [u["trim_start"] for u in units]
+    u_ends = [u["end"] for u in units]
+    u_texts = [u["text"] for u in units]
+    u_trim_texts = [u["trim_text"] for u in units]
+    u_clean_end = [u["clean_end"] for u in units]
+    u_tokens = [_content_tokens(t) for t in u_texts]
+
+    # Gaps before unit k and after unit k
+    gap_before = [0.0] * n
+    gap_after = [0.0] * n
+    for k in range(n):
+        gap_before[k] = max(0.0, u_starts[k] - u_ends[k - 1]) if k > 0 else 1.0
+        gap_after[k] = max(0.0, u_starts[k + 1] - u_ends[k]) if k + 1 < n else 1.0
+
+    # Prefix sums for fast O(1) window evaluation
+    words_p = [0] * (n + 1)
+    hooks_p = [0] * (n + 1)
+    payoff_p = [0] * (n + 1)
+    q_p = [0] * (n + 1)
+    excl_p = [0] * (n + 1)
+    num_p = [0] * (n + 1)
+    skip_p = [0] * (n + 1)
+    contrast_p = [0] * (n + 1)
+    emotion_p = [0] * (n + 1)
+    story_p = [0] * (n + 1)
+    react_p = [0] * (n + 1)
+    you_p = [0] * (n + 1)
+    filler_p = [0] * (n + 1)
+    dead_gap_p = [0] * (n + 1)       # count of long internal dead-air voids (>= 2.1s)
+    topic_break_p = [0] * (n + 1)    # count of hard topic shifts (long pause + zero word overlap)
     topic_prefixes = {t: [0] * (n + 1) for t in topic_terms}
 
+    open_hook_sc = [0.0] * n
+    open_pen_sc = [0.0] * n
+    close_bonus_sc = [0.0] * n
+    close_pen_sc = [0.0] * n
+    is_payoff_u = [False] * n
+    is_sent_start = [False] * n
+
     for k in range(n):
-        txt = seg_texts[k]
+        txt = u_texts[k]
+        ttxt = u_trim_texts[k]
         low = txt.lower()
-        seg_words_p[k + 1] = seg_words_p[k] + len(txt.split())
+        t_words = txt.split()
+        wc = len(t_words)
+        words_p[k + 1] = words_p[k] + wc
+
         hh = len(HOOK_RE.findall(txt))
-        seg_hooks_p[k + 1] = seg_hooks_p[k] + hh
         ph = 1 if PAYOFF_RE.search(txt) else 0
-        seg_payoff_p[k + 1] = seg_payoff_p[k] + ph
         qc = txt.count("?")
-        seg_q_p[k + 1] = seg_q_p[k] + qc
-        seg_num_p[k + 1] = seg_num_p[k] + (1 if _NUM_HIT_RE.search(txt) else 0)
-        seg_skip_p[k + 1] = seg_skip_p[k] + len(SKIP_RE.findall(txt))
-        if hh > 0 or qc > 0:
-            seg_open_hook[k] = 1.0
-        seg_payoff_last[k] = bool(ph)
-        if _WEAK_OPEN_RE.match(txt.strip()):
-            seg_weak_open[k] = 0.7
+        ec = txt.count("!")
+        nh = 1 if _NUM_HIT_RE.search(txt) else 0
+        sk = len(SKIP_RE.findall(txt))
+        ch = len(CONTRAST_RE.findall(txt))
+        eh = len(EMOTION_RE.findall(txt))
+        sh = 1 if STORY_OPEN_RE.search(txt) else 0
+        rh = len(REACTION_RE.findall(txt))
+        yh = len(_SECOND_PERSON_RE.findall(txt))
+        fc = sum(1 for w in t_words if re.sub(r"[^a-z]", "", w.lower()) in SOFT_FILLERS)
+
+        hooks_p[k + 1] = hooks_p[k] + hh
+        payoff_p[k + 1] = payoff_p[k] + ph
+        q_p[k + 1] = q_p[k] + qc
+        excl_p[k + 1] = excl_p[k] + ec
+        num_p[k + 1] = num_p[k] + nh
+        skip_p[k + 1] = skip_p[k] + sk
+        contrast_p[k + 1] = contrast_p[k] + ch
+        emotion_p[k + 1] = emotion_p[k] + eh
+        story_p[k + 1] = story_p[k] + sh
+        react_p[k + 1] = react_p[k] + rh
+        you_p[k + 1] = you_p[k] + yh
+        filler_p[k + 1] = filler_p[k] + fc
+        is_payoff_u[k] = bool(ph)
+
+        # Internal gap & hard topic-shift boundary between unit k-1 and k
+        is_dead = 1 if (k > 0 and gap_before[k] >= 2.1) else 0
+        is_tbreak = 0
+        if k > 0 and gap_before[k] >= 1.5 and u_clean_end[k - 1]:
+            left_tok = u_tokens[k - 1] | (u_tokens[k - 2] if k >= 2 else set())
+            right_tok = u_tokens[k] | (u_tokens[k + 1] if k + 1 < n else set())
+            if len(left_tok) >= 3 and len(right_tok) >= 3 and not (left_tok & right_tok):
+                is_tbreak = 1
+        dead_gap_p[k + 1] = dead_gap_p[k] + is_dead
+        topic_break_p[k + 1] = topic_break_p[k] + is_tbreak
+
+        # Is unit k a clean sentence start?
+        sent_start = (k == 0) or u_clean_end[k - 1] or (gap_before[k] >= 0.75)
+        is_sent_start[k] = sent_start
+
+        # Opening hook strength (evaluated on filler-trimmed opening text)
+        oh = 0.0
+        if hh > 0:
+            oh += min(1.5, 0.95 + 0.3 * (hh - 1))
+        if qc > 0:
+            oh += 0.95
+        if sh > 0:
+            oh += 0.85
+        if nh > 0:
+            oh += 0.45
+        if rh > 0:
+            oh += 0.55
+        if yh > 0:
+            oh += 0.3
+        if eh > 0:
+            oh += 0.3
+        if gap_before[k] >= 0.65 and sent_start:
+            oh += 0.3  # Clean fresh breath / thought launch
+        open_hook_sc[k] = min(2.6, oh)
+
+        # Opening cold-open penalties (mid-sentence, weak filler, dangling conjunction/pronoun)
+        op = 0.0
+        if txt:
+            if not sent_start:
+                op += 1.35
+            if _WEAK_OPEN_RE.match(ttxt):
+                op += 1.05
+            elif _DANGLING_START_RE.match(ttxt) and not _STRONG_OPEN_CONJUNCTION_RE.match(ttxt):
+                op += 0.75 if oh < 0.8 else 0.25
+            if _PRONOUN_COLD_RE.match(ttxt) and oh < 0.9:
+                op += 0.55
+            if wc <= 2 and rh == 0 and qc == 0 and ec == 0:
+                op += 0.35
+        open_pen_sc[k] = op
+
+        # Closing resolution & cleanliness (unit k as final unit of a clip)
+        cb = 0.0
+        cp = 0.0
+        if txt:
+            last_w = re.sub(r"[^a-z]", "", t_words[-1].lower()) if t_words else ""
+            if u_clean_end[k]:
+                cb += 0.75
+            else:
+                cp += 0.85
+            if last_w in _DANGLING_END_WORDS:
+                cp += 1.15
+            if txt.endswith((",", ";", ":", "-")):
+                cp += 0.7
+            if ph:
+                cb += 0.95
+            if ec > 0 or rh > 0:
+                cb += 0.35
+            if gap_after[k] >= 0.45:
+                cb += 0.35
+            if gap_after[k] >= 1.1 and u_clean_end[k]:
+                cb += 0.25  # Strong natural paragraph end
+        close_bonus_sc[k] = cb
+        close_pen_sc[k] = cp
+
         for t, tp in topic_prefixes.items():
             tp[k + 1] = tp[k] + (1 if t in low else 0)
 
+    # On very long transcripts (e.g. 3-hour VOD), skip weak mid-sentence starts if plenty of clean starts exist
+    start_indices = list(range(n))
+    if n > 420:
+        clean_starts = [k for k in range(n) if is_sent_start[k] or open_hook_sc[k] >= 0.8]
+        if len(clean_starts) >= max(40, max_results * 4):
+            start_indices = clean_starts
+
     cands = []
-    for i in range(n):
-        start_t = seg_starts[i]
-        open_hook = seg_open_hook[i]
-        weak_open = seg_weak_open[i]
-        fi_a = max(0, min(n_frames, int((start_t - off) * inv_frame_s))) if n_frames else 0
+    has_any_text = words_p[n] > 0
+
+    for i in start_indices:
+        start_t = u_trim_starts[i]
+        # Skip sponsor / intro starts directly if heavily flagged
+        if skip_p[i + 1] > skip_p[i] and open_hook_sc[i] < 1.0:
+            continue
+
+        # Precompute opening-window text hook boost (first <= 2 units within ~6s)
+        open_hook = open_hook_sc[i]
+        if i + 1 < n and (u_ends[i + 1] - start_t) <= 7.0:
+            open_hook = max(open_hook, open_hook_sc[i] + 0.45 * open_hook_sc[i + 1])
+        open_hook = min(3.0, open_hook)
+        open_pen = open_pen_sc[i]
+
+        # Early audio presence (first 3.5s should sound alive, not dead silence)
+        open_e, open_dens, open_burst, _ = _audio_stats(start_t, start_t + 3.5)
+
         for j in range(i, n):
-            end_t = seg_ends[j]
+            end_t = u_ends[j]
             length = end_t - start_t
             if length > max_len:
                 break
             if length < min_len:
                 continue
-            words_n = max(1, seg_words_p[j + 1] - seg_words_p[i])
-            hook_hits = seg_hooks_p[j + 1] - seg_hooks_p[i]
-            hooks_score = min(3.0, hook_hits * 36.0 / words_n)
-            payoff_hit = 0.85 if seg_payoff_last[j] else (0.35 if (seg_payoff_p[j + 1] - seg_payoff_p[i]) > 0 else 0.0)
-            q_cnt = seg_q_p[j + 1] - seg_q_p[i]
-            q_bonus = 0.45 * min(3, q_cnt)
-            numbers_hit = (seg_num_p[j + 1] - seg_num_p[i]) > 0
-            skip_penalty = 2.2 * (seg_skip_p[j + 1] - seg_skip_p[i])
+            # On very large transcripts, ignore awkward mid-sentence endings when cleaner ends exist
+            if n > 600 and has_any_text and not u_clean_end[j] and gap_after[j] < 0.65 and j > i:
+                continue
 
+            words_n = max(1, words_p[j + 1] - words_p[i])
+            w_scale = 45.0 / max(24.0, float(words_n))
+            hook_hits = hooks_p[j + 1] - hooks_p[i]
+            hooks_density = min(2.4, hook_hits * w_scale)
+
+            q_cnt = q_p[j + 1] - q_p[i]
+            q_bonus = 0.48 * min(3, q_cnt)
+            excl_cnt = excl_p[j + 1] - excl_p[i]
+            num_cnt = num_p[j + 1] - num_p[i]
+            contrast_cnt = contrast_p[j + 1] - contrast_p[i]
+            emotion_cnt = emotion_p[j + 1] - emotion_p[i]
+            story_cnt = story_p[j + 1] - story_p[i]
+            react_cnt = react_p[j + 1] - react_p[i]
+            you_cnt = you_p[j + 1] - you_p[i]
+            skip_cnt = skip_p[j + 1] - skip_p[i]
+            filler_cnt = filler_p[j + 1] - filler_p[i]
+
+            # Count internal dead-air gaps & hard topic breaks STRICTLY inside (i+1..j)
+            dead_gaps = dead_gap_p[j + 1] - dead_gap_p[i + 1]
+            topic_breaks = topic_break_p[j + 1] - topic_break_p[i + 1]
+
+            # 1. Hook / Cold-open axis
+            hook_axis = (
+                1.05 * open_hook
+                + 0.45 * hooks_density
+                + (0.35 if open_e >= 0.85 and open_dens >= 0.55 else (-0.4 if n_frames and open_dens < 0.25 else 0.0))
+                + min(0.4, open_burst * 1.4)
+                + (0.25 if you_cnt >= 2 else 0.0)
+                - open_pen
+            )
+
+            # 2. Story / Value density / Topic cohesion axis
+            story_axis = (
+                min(1.1, contrast_cnt * 0.36)
+                + min(0.95, emotion_cnt * 0.34)
+                + min(0.75, num_cnt * 0.35)
+                + (0.55 if story_cnt > 0 else 0.0)
+                + q_bonus
+            )
+            # Loop closure & topic cohesion: compare opening slice vs closing slice tokens
+            cohesion_bonus = 0.0
+            if j - i >= 2 and has_any_text:
+                mid = i + max(1, (j - i) // 2)
+                open_tok = u_tokens[i] | u_tokens[i + 1]
+                close_tok = u_tokens[j] | u_tokens[j - 1]
+                shared_loop = len(open_tok & close_tok)
+                if shared_loop >= 2:
+                    cohesion_bonus = 0.65
+                elif shared_loop == 1:
+                    cohesion_bonus = 0.30
+                elif len(open_tok) >= 4 and len(close_tok) >= 4 and topic_breaks > 0:
+                    cohesion_bonus = -0.55
+            story_axis += cohesion_bonus - 0.85 * topic_breaks
+
+            # 3. Payoff / Close axis (final ~25% of clip should land cleanly with climax)
+            tail_payoff = is_payoff_u[j] or (j > i and is_payoff_u[j - 1])
+            any_payoff = (payoff_p[j + 1] - payoff_p[i]) > 0
+            tail_t = max(start_t, end_t - max(4.0, length * 0.28))
+            tail_e, _tail_d, tail_burst, _ = _audio_stats(tail_t, end_t)
+            energy, dens, burst, dyn_var = _audio_stats(start_t, end_t)
+
+            # Rising energy arc into payoff/punchline
+            rising_arc = 0.45 if (n_frames and tail_e > energy * 1.08 and tail_e > 0.75) else 0.0
+            payoff_axis = (
+                close_bonus_sc[j]
+                + (0.45 if (tail_payoff and not is_payoff_u[j]) else (0.2 if any_payoff and not tail_payoff else 0.0))
+                + rising_arc
+                + min(0.45, tail_burst * 1.6)
+                + (0.2 if excl_cnt > 0 else 0.0)
+                - close_pen_sc[j]
+            )
+
+            # 4. Energy / Excitement / Dynamic pacing axis
+            energy_axis = (
+                0.70 * energy
+                + 0.55 * dens
+                + min(0.85, burst * 2.4)
+                + min(0.55, dyn_var * 0.48)
+                + min(0.55, react_cnt * 0.28)
+            )
+
+            # 5. Clarity / Speech cadence (WPM sweet spot + filler & dead-air penalties)
+            clarity_axis = 0.0
+            if has_any_text:
+                wpm = (words_n / max(1.0, length)) * 60.0
+                if 130.0 <= wpm <= 215.0:
+                    clarity_axis += 0.75
+                elif 105.0 <= wpm <= 245.0:
+                    clarity_axis += 0.35
+                elif wpm < 75.0:
+                    clarity_axis -= 0.75
+                elif wpm > 280.0:
+                    clarity_axis -= 0.45
+                filler_ratio = filler_cnt / float(words_n)
+                if filler_ratio > 0.14:
+                    clarity_axis -= min(1.1, (filler_ratio - 0.14) * 5.0)
+                elif filler_ratio <= 0.04 and words_n >= 20:
+                    clarity_axis += 0.25
+            clarity_axis -= 0.65 * dead_gaps
+
+            # Length curve favoring crisp viral pacing
+            d_len = (length - target_len) * inv_len_denom
+            len_bonus = 0.85 * math.exp(-(d_len * d_len))
+
+            # Optional user topic focus
             if topic_terms:
                 topic_hits = [t for t, tp in topic_prefixes.items() if tp[j + 1] > tp[i]]
-                topic_bonus = min(3.0, len(topic_hits) * 1.15)
+                topic_bonus = min(3.4, len(topic_hits) * 1.25)
             else:
                 topic_hits = ()
                 topic_bonus = 0.0
 
-            if n_frames > 0:
-                fi_b = max(fi_a, min(n_frames, int((end_t - off) * inv_frame_s)))
-                cnt = fi_b - fi_a
-                if cnt > 0:
-                    mean_sq = max(0.0, (sq_prefix[fi_b] - sq_prefix[fi_a]) / cnt)
-                    energy = min(2.0, math.sqrt(mean_sq) / global_rms)
-                    dens = (active_prefix[fi_b] - active_prefix[fi_a]) / float(cnt)
-                else:
-                    energy = min(2.0, rms_range(data, sr, start_t - off, end_t - off) / global_rms)
-                    dens = 0.0
-            else:
-                energy = 0.0
-                dens = 0.0
-
-            d_len = (length - target_len) * inv_len_denom
-            len_bonus = math.exp(-(d_len * d_len))
+            skip_penalty = 2.6 * skip_cnt
 
             raw = (
-                hooks_score
-                + 1.1 * open_hook
-                + payoff_hit
-                + q_bonus
+                hook_axis
+                + story_axis
+                + payoff_axis
+                + energy_axis
+                + clarity_axis
+                + len_bonus
                 + topic_bonus
-                + 0.85 * energy
-                + 0.65 * dens
-                + 1.0 * len_bonus
                 - skip_penalty
-                - weak_open
             )
 
-            pad_start = max(off, start_t - 0.12)
-            pad_end = end_t + 0.15
-            cands.append((raw, pad_start, pad_end, i, j, open_hook, numbers_hit, q_cnt > 0, payoff_hit, energy, dens, topic_hits))
+            # Exact word-boundary snap with natural breath pad (never slices mid-word)
+            pad_start = max(off, start_t - min(0.10, gap_before[i] * 0.35))
+            pad_end = end_t + min(0.20, max(0.08, gap_after[j] * 0.35))
 
+            cands.append((
+                raw, pad_start, pad_end, i, j,
+                hook_axis, story_axis, payoff_axis, energy_axis, clarity_axis,
+                open_hook, num_cnt > 0, q_cnt > 0, tail_payoff, contrast_cnt > 0,
+                story_cnt > 0, react_cnt > 0, cohesion_bonus >= 0.3,
+                energy, dens, burst, topic_hits,
+            ))
+
+    if not cands:
+        return []
+
+    # Sort top pool and boost multi-item listicles (checked only on top ~400 candidates for speed)
     cands.sort(key=lambda c: -c[0])
-    picked = []
-    for row in cands:
-        raw, pad_start, pad_end, i, j, open_hook, numbers_hit, has_q, payoff_hit, energy, dens, topic_hits = row
-        bad = False
-        for p in picked:
-            ov = min(pad_end, p["end"]) - max(pad_start, p["start"])
-            if ov > 0.35 * min(pad_end - pad_start, p["end"] - p["start"]):
-                bad = True
+    pool = cands[:min(len(cands), max(250, max_results * 35))]
+    enriched = []
+    for row in pool:
+        (raw, pad_start, pad_end, i, j,
+         hook_ax, story_ax, payoff_ax, energy_ax, clarity_ax,
+         open_hook, has_num, has_q, tail_payoff, has_contrast,
+         has_story, has_react, has_loop, energy, dens, burst, topic_hits) = row
+        full_txt = " ".join([u_trim_texts[i]] + u_texts[i + 1:j + 1]).strip()
+        has_list = bool(LISTICLE_RE.search(full_txt))
+        if has_list:
+            raw += 0.9
+            story_ax += 0.9
+        tok_set = set()
+        for k in range(i, j + 1):
+            tok_set.update(u_tokens[k])
+        enriched.append((
+            raw, pad_start, pad_end, i, j, full_txt, tok_set, has_list,
+            hook_ax, story_ax, payoff_ax, energy_ax, clarity_ax,
+            open_hook, has_num, has_q, tail_payoff, has_contrast,
+            has_story, has_react, has_loop, energy, dens, burst, topic_hits,
+        ))
+
+    # MMR-style greedy curation: balance raw editorial score with temporal separation,
+    # semantic novelty (avoid duplicate talking points), and timeline spread on long videos.
+    def _select(max_ov_ratio, min_gap_s):
+        chosen = []
+        used_idx = set()
+        while len(chosen) < max_results:
+            best_idx = -1
+            best_val = -1e9
+            for idx_e, item in enumerate(enriched):
+                if idx_e in used_idx:
+                    continue
+                raw, pa, pb, _i, _j, _ft, toks = item[0], item[1], item[2], item[3], item[4], item[5], item[6]
+                # Temporal overlap & breathing-room check
+                conflict = False
+                for p in chosen:
+                    ov = min(pb, p["end"]) - max(pa, p["start"])
+                    min_d = max(1.0, min(pb - pa, p["end"] - p["start"]))
+                    if ov > max_ov_ratio * min_d:
+                        conflict = True
+                        break
+                    if min_gap_s > 0 and ov > -min_gap_s:
+                        conflict = True
+                        break
+                if conflict:
+                    continue
+
+                # Semantic redundancy penalty vs already curated clips
+                max_sim = 0.0
+                if toks:
+                    for p in chosen:
+                        pt = p["_toks"]
+                        if pt:
+                            inter = len(toks & pt)
+                            union = len(toks | pt)
+                            if union:
+                                sim = inter / float(union)
+                                if sim > max_sim:
+                                    max_sim = sim
+                sim_pen = 2.4 * max(0.0, max_sim - 0.32)
+
+                # On longer videos (>= 8 min), gently encourage exploring under-represented sections
+                spread_bonus = 0.0
+                if total_span >= 480.0 and chosen:
+                    mid_t = (pa + pb) * 0.5
+                    nearest = min(abs(mid_t - (p["start"] + p["end"]) * 0.5) for p in chosen)
+                    if nearest >= total_span * 0.14:
+                        spread_bonus = 0.35
+
+                val = raw - sim_pen + spread_bonus
+                if val > best_val:
+                    best_val = val
+                    best_idx = idx_e
+            if best_idx < 0:
                 break
-        if not bad:
+            used_idx.add(best_idx)
+            it = enriched[best_idx]
+            (raw, pa, pb, i, j, full_txt, toks, has_list,
+             hook_ax, story_ax, payoff_ax, energy_ax, clarity_ax,
+             open_hook, has_num, has_q, tail_payoff, has_contrast,
+             has_story, has_react, has_loop, energy, dens, burst, topic_hits) = it
+
+            archetype = _classify_clip_archetype(
+                full_txt, u_trim_texts[i], has_q, has_list, has_story, has_react,
+                has_contrast, has_num, tail_payoff, burst,
+            )
+
             reasons = []
             if topic_hits:
                 reasons.append(f"matches topic ({', '.join(topic_hits[:3])})")
-            if open_hook:
-                reasons.append("strong opening hook")
-            if numbers_hit:
-                reasons.append("concrete numbers/details")
+            if open_hook >= 1.1:
+                reasons.append("scroll-stopping opening hook")
+            elif open_hook >= 0.7:
+                reasons.append("strong cold open")
+            if has_list:
+                reasons.append("complete multi-step breakdown")
+            if has_story:
+                reasons.append("narrative story arc")
+            if has_contrast:
+                reasons.append("tension/twist beat")
+            if has_num:
+                reasons.append("concrete stats/details")
             if has_q:
-                reasons.append("engaging question")
-            if payoff_hit >= 0.7:
-                reasons.append("clear payoff at the close")
-            if energy >= 1.15:
-                reasons.append("high vocal energy")
-            if dens >= 0.75:
-                reasons.append("tight pacing")
+                reasons.append("curiosity question")
+            if tail_payoff:
+                reasons.append("clean closing payoff")
+            elif u_clean_end[j]:
+                reasons.append("clean sentence close")
+            if has_loop:
+                reasons.append("tight topic loop")
+            if burst >= 0.15 or energy >= 1.2:
+                reasons.append("high vocal excitement")
+            elif dens >= 0.75:
+                reasons.append("punchy pacing")
             if not reasons:
-                reasons.append("balanced pacing and clear speech")
-            c = {
-                "start": pad_start,
-                "end": pad_end,
-                "raw_score": raw,
-                "text": " ".join(seg_texts[i:j + 1]).strip(),
-                "first_text": seg_texts[i],
-                "reason": "Selected for " + ", ".join(reasons[:3]) + ".",
-            }
-            picked.append(c)
-        if len(picked) >= max_results:
-            break
+                reasons.append("balanced pacing and self-contained speech")
 
-    # Calibrate raw scores into crisp 0-100 scores
+            def _ax100(x, center, slope):
+                return int(round(max(28, min(99, 100.0 / (1.0 + math.exp(-(x - center) * slope))))))
+
+            subscores = {
+                "hook": _ax100(hook_ax, 1.0, 0.95),
+                "story": _ax100(story_ax, 1.1, 0.85),
+                "payoff": _ax100(payoff_ax, 0.95, 1.0),
+                "energy": _ax100(energy_ax, 1.25, 1.05),
+                "clarity": _ax100(clarity_ax, 0.35, 1.25),
+            }
+            chosen.append({
+                "start": pa,
+                "end": pb,
+                "raw_score": raw,
+                "text": full_txt,
+                "first_text": u_trim_texts[i],
+                "archetype": archetype,
+                "subscores": subscores,
+                "reason": f"{archetype} - " + ", ".join(reasons[:3]) + ".",
+                "_toks": toks,
+            })
+        return chosen
+
+    # Try strict non-overlapping curation first; gracefully relax only if video is very short
+    picked = _select(0.15, 2.5 if total_span >= max_len * 2.5 else 0.0)
+    if len(picked) < min(max_results, max(1, int(total_span // max(10.0, min_len * 1.1)))):
+        picked = _select(0.30, 0.0)
+
+    # Sort final curated picks by editorial strength (highest score first)
+    picked.sort(key=lambda c: -c["raw_score"])
+
+    # Calibrate raw scores into crisp, discriminative 0-100 viral scores
     results = []
     for idx, c in enumerate(picked, 1):
-        # Sigmoid-like mapping keeping realistic editorial range (~45-96)
         raw = c["raw_score"]
-        score_100 = int(round(max(25, min(98, 42 + 54 * (1.0 / (1.0 + math.exp(-(raw - 2.6) * 0.65)))))))
+        score_100 = int(round(max(32, min(98, 38 + 60 * (1.0 / (1.0 + math.exp(-(raw - 4.6) * 0.45)))))))
         title = _make_title(c["text"], idx)
         hook = _make_hook(c["first_text"])
         niches = [lbl for _nid, lbl, _sc, _tags in detect_clip_niches(c["text"], topic_prompt, title)[:2]]
@@ -2382,6 +3029,8 @@ def score_windows(segs, data, sr, min_len, max_len, topic_prompt="", time_offset
             "start": round(float(c["start"]), 3),
             "end": round(float(c["end"]), 3),
             "score": score_100,
+            "archetype": c["archetype"],
+            "subscores": c["subscores"],
             "title": title,
             "hook": hook,
             "reason": c["reason"],
@@ -3237,9 +3886,12 @@ def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
     cwd = os.path.dirname(os.path.abspath(ass_path)) if ass_path else None
     ass_name = os.path.basename(ass_path) if ass_path else None
 
-    min_src = min(seg[0] for seg in timeline)
-    max_src = max(seg[1] for seg in timeline)
-    cmd = [ff, "-nostdin", "-y", "-ss", f"{min_src:.3f}", "-to", f"{max_src:.3f}", "-i", os.path.abspath(inp)]
+    min_src = max(0.0, min(seg[0] for seg in timeline))
+    max_src = max(min_src + 0.2, max(seg[1] for seg in timeline))
+    clip_span = max(0.2, max_src - min_src)
+    # Use -t (relative duration) instead of -to before -i so remuxed Twitch HLS / partial
+    # YouTube downloads with non-zero container start_time never produce 0 frames.
+    cmd = [ff, "-nostdin", "-y", "-ss", f"{min_src:.3f}", "-t", f"{clip_span:.3f}", "-i", os.path.abspath(inp)]
     if use_logo:
         cmd += ["-i", os.path.abspath(logo_path)]
 
@@ -3310,7 +3962,10 @@ def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
         cmd += ["-an"]
 
     abs_out = os.path.abspath(out)
-    part_out = abs_out + f".part_{os.getpid()}_{threading.get_ident()}.mp4"
+    out_dir_abs = os.path.dirname(abs_out)
+    os.makedirs(out_dir_abs, exist_ok=True)
+    # Keep atomic temp filename short so Windows 260-char MAX_PATH is never exceeded
+    part_out = os.path.join(out_dir_abs, f".cf_{os.getpid()}_{threading.get_ident() & 0xffff:x}.mp4")
     cmd += [
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
         "-threads", "0",
@@ -3319,6 +3974,7 @@ def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
         cmd += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
     cmd += ["-movflags", "+faststart", part_out]
 
+    _RENDER_TLS.last_error = ""
     try:
         rc, _sout, serr = _run_subprocess_cancelable(
             cmd, cancel_event=cancel_event, timeout=1800, cwd=cwd,
@@ -3329,17 +3985,32 @@ def render_clip(inp, start, end, out, vertical=True, smart_crop=True,
                     os.remove(part_out)
             except OSError:
                 pass
+            serr_txt = serr or ""
             # Retry once without audio if input lacked an audio stream
-            if has_audio and ("matches no streams" in (serr or "") or "Invalid file index" in (serr or "")):
+            if has_audio and ("matches no streams" in serr_txt or "Invalid file index" in serr_txt):
                 return render_clip(
                     inp, start, end, out, vertical=vertical, smart_crop=smart_crop,
                     ass_path=ass_path, logf=logf, reframe=reframe, src_size=src_size,
                     settings=settings, brand_kit=brand_kit, timeline=timeline,
                     has_audio=False, cancel_event=cancel_event,
                 )
-            logf("ffmpeg failed:\n" + (serr or "")[-1500:])
+            # Retry once without loudnorm if audio filter choked on unusual stream/short slice
+            if has_audio and loudnorm and ("loudnorm" in serr_txt.lower() or "parsed_loudnorm" in serr_txt.lower() or "error configuring filters" in serr_txt.lower()):
+                logf("      loudnorm filter failed on stream - retrying with direct AAC audio...")
+                retry_cfg = dict(cfg)
+                retry_cfg["loudnorm"] = False
+                return render_clip(
+                    inp, start, end, out, vertical=vertical, smart_crop=smart_crop,
+                    ass_path=ass_path, logf=logf, reframe=reframe, src_size=src_size,
+                    settings=retry_cfg, brand_kit=brand_kit, timeline=timeline,
+                    has_audio=True, cancel_event=cancel_event,
+                )
+            tail_lines = [ln.strip() for ln in serr_txt.splitlines() if ln.strip()][-4:]
+            _RENDER_TLS.last_error = " | ".join(tail_lines)[-360:]
+            logf("ffmpeg failed:\n" + serr_txt[-1500:])
             return False
         if not os.path.isfile(part_out) or os.path.getsize(part_out) == 0:
+            _RENDER_TLS.last_error = "FFmpeg produced an empty video file (check clip start/end timestamps)."
             logf("ffmpeg finished without producing an output video file.")
             return False
         os.replace(part_out, abs_out)
@@ -3373,8 +4044,12 @@ def export_clip_bundle(video_path, clip, outdir, settings=None, brand_kit=None,
         src_dur = d if src_dur is None else src_dur
     fps = fps or probe_fps(video_path)
 
-    start = float(clip["start"])
-    end = max(start + 0.3, float(clip["end"]))
+    start = max(0.0, float(clip["start"]))
+    if src_dur and src_dur > 0.4:
+        start = min(start, max(0.0, float(src_dur) - 0.35))
+        end = min(float(src_dur), max(start + 0.3, float(clip["end"])))
+    else:
+        end = max(start + 0.3, float(clip["end"]))
     words = clip.get("words") or []
 
     timeline = build_edit_timeline(
@@ -3387,11 +4062,16 @@ def export_clip_bundle(video_path, clip, outdir, settings=None, brand_kit=None,
     )
     remapped = remap_words_to_timeline(words, timeline)
 
-    stem = sanitize_filename(os.path.splitext(os.path.basename(video_path))[0], "video")
-    slug = sanitize_filename(clip.get("title") or clip.get("id") or "clip", "clip")[:32]
-    rank = clip.get("rank", 1)
+    stem = sanitize_filename(os.path.splitext(os.path.basename(video_path))[0], "video")[:28].rstrip("_- ") or "video"
+    slug = sanitize_filename(clip.get("title") or clip.get("id") or "clip", "clip")[:22].rstrip("_- ") or "clip"
+    rank = int(clip.get("rank", 1) or 1)
     out_dur = int(round(timeline[-1][3])) if timeline else int(round(end - start))
     base = f"{stem}_clip{rank:02d}_{int(start)}s_{out_dur}s_{slug}"
+    # Guard against Windows 260-char MAX_PATH on deeply nested folders or long link titles
+    abs_dir = os.path.abspath(outdir)
+    max_base = max(16, 225 - len(abs_dir) - 12)
+    if len(base) > max_base:
+        base = f"clip{rank:02d}_{int(start)}s_{out_dur}s_{slug}"[:max_base].rstrip("_- ")
     mp4_path = os.path.join(outdir, base + ".mp4")
 
     mode = normalize_reframe(cfg.get("reframe", "fit+blur"))
@@ -3422,7 +4102,9 @@ def export_clip_bundle(video_path, clip, outdir, settings=None, brand_kit=None,
             timeline=timeline, cancel_event=cancel_event,
         )
         if not ok:
-            raise RuntimeError(f"Failed rendering {os.path.basename(mp4_path)}")
+            detail = getattr(_RENDER_TLS, "last_error", "") or ""
+            suffix = f" ({detail})" if detail else ""
+            raise RuntimeError(f"Failed rendering {os.path.basename(mp4_path)}{suffix}")
         files["mp4"] = mp4_path
 
         if cfg.get("export_srt", True) and remapped:
@@ -3515,7 +4197,7 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
 
     if progress_cb:
         progress_cb(90, "Scoring & ranking viral moments...")
-    logf("Scoring candidate moments (hook, payoff, numbers, questions, vocal energy)...")
+    logf("Curating viral moments (3-act arc, sentence bounds, hook, cohesion, payoff, energy)...")
     cands = score_windows(
         segs, data, sr,
         min(min_len, max(2.0, span)),
@@ -3524,6 +4206,9 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
         time_offset=rs,
         max_results=max(1, min(15, int(clips or 6))),
     )
+    for c in cands:
+        c["start"] = round(max(rs, min(re_ - 0.5, float(c["start"]))), 3)
+        c["end"] = round(min(re_, max(c["start"] + 0.5, float(c["end"]))), 3)
     if not cands:
         end_fb = min(re_, rs + max_len)
         fb_title = os.path.splitext(os.path.basename(video_path))[0][:60]
@@ -3535,6 +4220,7 @@ def analyze_video(video_path, model="base", clips=6, min_len=15, max_len=60,
             "start": round(rs, 3),
             "end": round(end_fb, 3),
             "score": 60,
+            "archetype": "Full Moment",
             "title": fb_title,
             "hook": "Full video segment",
             "reason": "Default segment (video shorter than target window).",

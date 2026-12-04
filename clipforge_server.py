@@ -184,7 +184,7 @@ class StudioState:
                 c_copy = {k: v for k, v in c.items() if k != "thumb_path"}
                 c_copy["has_thumb"] = bool(c.get("thumb_path") and os.path.isfile(c["thumb_path"]))
                 clips_out.append(c_copy)
-            default_out = self.last_outdir or (
+            default_out = p.get("default_outdir") or self.last_outdir or (
                 os.path.join(os.path.dirname(p["video_path"]), "clips") if not is_demo else os.path.join(self.temp_root, "demo_clips")
             )
             return {
@@ -380,6 +380,45 @@ def _check_capabilities(refresh=False):
     return caps
 
 
+def _resolve_writable_outdir(requested, video_path, is_link_source=False):
+    """Expand and verify an export folder is writable, falling back if OS blocks default Videos."""
+    raw = str(requested or "").strip().strip('"').strip("'")
+    candidates = []
+    if raw:
+        exp = os.path.expandvars(os.path.expanduser(raw))
+        if not os.path.isabs(exp):
+            base_dir = os.path.dirname(os.path.abspath(video_path)) if video_path else os.getcwd()
+            exp = os.path.join(base_dir, exp)
+        candidates.append(os.path.abspath(exp))
+    home = os.path.expanduser("~")
+    if is_link_source or not candidates:
+        candidates.extend([
+            os.path.join(home, "Videos", "ClipForge_Clips"),
+            os.path.join(home, "Downloads", "ClipForge_Clips"),
+            os.path.join(home, "ClipForge_Clips"),
+        ])
+    if video_path:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(video_path)), "clips"))
+
+    seen = set()
+    last_err = None
+    for idx, cand in enumerate(candidates):
+        norm = os.path.normcase(os.path.abspath(cand))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        try:
+            os.makedirs(cand, exist_ok=True)
+            probe_f = os.path.join(cand, f".cf_write_test_{os.getpid()}_{threading.get_ident() & 0xffff:x}")
+            with open(probe_f, "wb") as tf:
+                tf.write(b"1")
+            os.remove(probe_f)
+            return cand, (idx > 0 and bool(raw))
+        except OSError as e:
+            last_err = e
+    raise OSError(f"Cannot write to export folder '{raw or 'clips'}': {last_err}")
+
+
 def make_handler(state: StudioState, studio_dir: str):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -460,7 +499,14 @@ def make_handler(state: StudioState, studio_dir: str):
                         start = max(0, size - suffix)
                     else:
                         start = int(a_s)
-                        end = int(b_s) if b_s else size - 1
+                        if b_s:
+                            end = int(b_s)
+                        elif not download_name and (size - start) > 4 * 1024 * 1024:
+                            # Cap open-ended streaming Range responses to 4 MB so browser
+                            # <video> buffering never pins huge HTTP/1.1 sockets and stalls API calls.
+                            end = start + (4 * 1024 * 1024) - 1
+                        else:
+                            end = size - 1
                     end = min(end, size - 1)
                     if start > end or start < 0:
                         self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
@@ -922,7 +968,10 @@ def make_handler(state: StudioState, studio_dir: str):
 
                     job = state.new_job("analyze", f"Analyzing {os.path.basename(vp)}")
                     work_dir = os.path.join(state.temp_root, f"proj_{job['id']}")
-                    sel_snap = dict(state.selected_video) if (state.selected_video and state.selected_video.get("path") == os.path.abspath(vp)) else None
+                    sel_snap = None
+                    if state.selected_video and state.selected_video.get("path"):
+                        if os.path.normcase(os.path.abspath(state.selected_video["path"])) == os.path.normcase(os.path.abspath(vp)):
+                            sel_snap = dict(state.selected_video)
 
                     def _run_analyze():
                         try:
@@ -945,8 +994,10 @@ def make_handler(state: StudioState, studio_dir: str):
                             if sel_snap and sel_snap.get("source_url"):
                                 proj["video_name"] = sel_snap.get("name") or proj["video_name"]
                                 proj["source_url"] = sel_snap["source_url"]
-                                if not state.last_outdir and sel_snap.get("default_outdir"):
-                                    state.last_outdir = sel_snap["default_outdir"]
+                                if sel_snap.get("default_outdir"):
+                                    proj["default_outdir"] = sel_snap["default_outdir"]
+                                    if not state.last_outdir:
+                                        state.last_outdir = sel_snap["default_outdir"]
                             state.set_project(proj)
                             with state.lock:
                                 job["status"] = "done"
@@ -1074,6 +1125,10 @@ def make_handler(state: StudioState, studio_dir: str):
                     })
 
                 if path in ("/api/export", "/api/export-all"):
+                    if state.active_heavy_jobs() >= 2:
+                        return self._send_json({
+                            "error": "Two heavy jobs are already running. Wait a moment or cancel one first."
+                        }, 429)
                     body = self._read_json()
                     with state.lock:
                         proj = state.project
@@ -1081,10 +1136,16 @@ def make_handler(state: StudioState, studio_dir: str):
                             return self._send_json({"error": "No active project"}, 400)
                         if proj.get("is_demo"):
                             return self._send_json({
-                                "error": "This is the interactive demo project. Choose a local video file to export real MP4, SRT, and XML files."
+                                "error": "This is the interactive demo project. Choose a local video file or paste a YouTube/Twitch link to export real MP4, SRT, and XML files."
                             }, 400)
-                        outdir = str(body.get("outdir") or state.last_outdir or os.path.join(os.path.dirname(proj["video_path"]), "clips")).strip()
-                        state.last_outdir = outdir
+                        video_path = proj["video_path"]
+                        is_link_src = bool(proj.get("source_url"))
+                        req_out = str(
+                            body.get("outdir")
+                            or proj.get("default_outdir")
+                            or state.last_outdir
+                            or os.path.join(os.path.dirname(video_path), "clips")
+                        ).strip()
                         if path == "/api/export-all":
                             targets = [json.loads(json.dumps(c)) for c in proj["clips"]]
                         else:
@@ -1093,17 +1154,33 @@ def make_handler(state: StudioState, studio_dir: str):
                             if not match:
                                 return self._send_json({"error": "Clip not found"}, 404)
                             targets = [json.loads(json.dumps(match))]
-                        video_path = proj["video_path"]
                         wav_path = proj.get("wav_path")
                         wav_offset = proj.get("range_start", 0.0)
                         src_size = (proj["width"], proj["height"])
                         src_dur = proj["duration"]
                         fps = proj["fps"]
 
+                    if not targets:
+                        return self._send_json({"error": "No clips available to export."}, 400)
+                    if not video_path or not os.path.isfile(video_path):
+                        return self._send_json({
+                            "error": "Source video file is missing or was removed from temp storage. Please re-import the link or reopen the file."
+                        }, 400)
+                    try:
+                        outdir, used_fallback = _resolve_writable_outdir(req_out, video_path, is_link_source=is_link_src)
+                    except OSError as oe:
+                        return self._send_json({"error": str(oe)}, 400)
+                    with state.lock:
+                        state.last_outdir = outdir
+                        if state.project is proj:
+                            proj["default_outdir"] = outdir
+
                     override_settings = body.get("settings") or {}
                     kit = eng.load_brand_kit()
                     label = f"Exporting {len(targets)} clip(s)"
                     job = state.new_job("export", label)
+                    if used_fallback:
+                        state.job_log(job, f"Default folder unavailable; exporting to {outdir}")
 
                     def _run_export():
                         exported = []
@@ -1161,7 +1238,7 @@ def make_handler(state: StudioState, studio_dir: str):
                             state.job_log(job, f"ERROR: {e}")
 
                     threading.Thread(target=_run_export, daemon=True).start()
-                    return self._send_json({"job": state.serialize_job(job)})
+                    return self._send_json({"job": state.serialize_job(job), "outdir": outdir, "used_fallback": used_fallback})
 
                 if path.startswith("/api/jobs/") and path.endswith("/cancel"):
                     jid = path[len("/api/jobs/"):-len("/cancel")].strip("/")
