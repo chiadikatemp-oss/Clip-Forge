@@ -34,8 +34,8 @@ export default function Page() {
           </p>
           <h3>4. Plans</h3>
           <p>
-            The free plan covers three source videos per month up to 60 minutes each with unlimited exports. Pro adds
-            higher limits and features. In this build, plan state is enforced locally on your device.
+            ClipForge is free and there is nothing to buy: unlimited source videos, unlimited clips and unlimited
+            exports. There is no subscription, no paid tier and no account to create.
           </p>
           <h3>5. No warranty</h3>
           <p>

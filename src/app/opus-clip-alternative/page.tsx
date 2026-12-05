@@ -7,7 +7,7 @@ import { PageHero, Prose, RelatedLinks, CtaBand } from "@/components/PageParts";
 export const metadata: Metadata = {
   title: "ClipForge vs OpusClip — local rendering, no watermark",
   description:
-    "A fair comparison of ClipForge and OpusClip: where upload-first clipping wins, where local rendering wins, and what the free plans actually include.",
+    "A fair comparison of ClipForge and OpusClip: where upload-first clipping wins, where local rendering wins, and what each one actually costs.",
   alternates: { canonical: "/opus-clip-alternative" },
 };
 
@@ -15,7 +15,7 @@ const ROWS: [string, string, string][] = [
   ["Where your video goes", "Stays on your device", "Uploaded to cloud storage"],
   ["Time before AI starts", "Instant — file opens locally", "Upload time (GBs for 4K)"],
   ["Free plan watermark", "None", "Watermark on free tier"],
-  ["Free capacity", "3 videos/mo, 60 min each", "Limited free minutes"],
+  ["Limits", "None — unlimited clips and exports", "Limited free minutes"],
   ["Cost per extra clip", "$0 on device", "Metered by minutes"],
   ["Captions", "6 styles, word-level, burned locally", "Auto captions + templates"],
   ["Reframing", "Active speaker, split, fit+blur", "Auto reframe, speaker tracking"],
@@ -69,7 +69,7 @@ export default function Page() {
           <p>
             If you work with unreleased interviews, client footage under NDA or four-hour VODs, not uploading is a
             feature you can feel immediately: the file opens instantly, you can re-rank ten times without re-uploading,
-            and there is no storage to expire. The free plan carries no watermark and no account.
+            and there is no storage to expire. There is no watermark, no account and no paid tier.
           </p>
           <h3>Try both on the same file</h3>
           <p>

@@ -104,3 +104,49 @@ export function energyAt(d: DecodedAudio, t: number) {
   const i = Math.floor(t / 0.05);
   return d.energy[Math.max(0, Math.min(d.energy.length - 1, i))] ?? 0;
 }
+
+/**
+ * Cut a time range out of a media file without decoding the whole thing: a
+ * throwaway <video> seeks and a captureStream/MediaRecorder records the slice.
+ * Used for long uploads so the analyser never holds an hour of PCM.
+ */
+export async function sliceAudio(file: File, start: number, end: number): Promise<Blob> {
+  const url = URL.createObjectURL(file);
+  const el = document.createElement("video");
+  el.src = url;
+  el.muted = true;
+  el.preload = "auto";
+  try {
+    await new Promise<void>((res, rej) => {
+      el.onloadedmetadata = () => res();
+      el.onerror = () => rej(new Error("undecodable"));
+    });
+    await new Promise<void>((res) => {
+      const done = () => {
+        el.removeEventListener("seeked", done);
+        res();
+      };
+      el.addEventListener("seeked", done);
+      el.currentTime = Math.max(0, start);
+      setTimeout(done, 1200);
+    });
+    const stream = (el as any).captureStream?.() as MediaStream | undefined;
+    if (!stream) throw new Error("no captureStream");
+    const audioOnly = new MediaStream(stream.getAudioTracks());
+    const rec = new MediaRecorder(audioOnly, { mimeType: MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "" });
+    const chunks: Blob[] = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const stopped = new Promise<void>((res) => (rec.onstop = () => res()));
+    rec.start(200);
+    await el.play().catch(() => {});
+    await new Promise((r) => setTimeout(r, Math.min(20000, Math.max(500, (end - start) * 1000))));
+    rec.stop();
+    el.pause();
+    await stopped;
+    stream.getTracks().forEach((t) => t.stop());
+    return new Blob(chunks, { type: "audio/webm" });
+  } finally {
+    el.removeAttribute("src");
+    URL.revokeObjectURL(url);
+  }
+}

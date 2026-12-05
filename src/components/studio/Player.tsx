@@ -25,6 +25,8 @@ type Props = {
   bleeps?: { outStart: number; outEnd: number }[];
   /** flash the "explicit language removed" card during a bleep */
   bleepCard?: boolean;
+  /** do not start playback or audio (blocked by the TikTok check) */
+  locked?: boolean;
 };
 
 export function Player({
@@ -41,6 +43,7 @@ export function Player({
   playing: externalPlaying,
   bleeps = [],
   bleepCard = true,
+  locked = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const acRef = useRef<AudioContext | null>(null);
@@ -154,7 +157,7 @@ export function Player({
 
   /** schedule the decoded audio for every segment from `at` (output seconds) */
   function startAudio(at: number) {
-    if (muted) return;
+    if (muted || locked) return;
     if (!decoded && video) {
       // no decoded PCM (very large file): use the element's own audio track
       video.muted = false;
@@ -263,6 +266,7 @@ export function Player({
   }, [externalPlaying]);
 
   const toggle = () => {
+    if (locked) return;
     if (playing) {
       setPlaying(false);
       cancelAnimationFrame(rafRef.current);

@@ -1,37 +1,55 @@
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import type { Metadata } from "next";
 import { SiteNav } from "@/components/SiteNav";
 import { SiteFooter } from "@/components/SiteFooter";
 import { PageHero, Prose, RelatedLinks, CtaBand } from "@/components/PageParts";
 
 export const metadata: Metadata = {
-  title: "Pricing — free forever, Pro for volume",
+  title: "Pricing — free, no watermark, no paywall",
   description:
-    "ClipForge is free: 3 source videos a month up to 60 minutes, no watermark, unlimited exports. Pro is $9.90/month for 50 hours, 4-hour files, batch export and 4K.",
+    "ClipForge is free: unlimited clips, 1080p exports, all six caption styles, the TikTok guidelines checker, offline rendering, no account and no watermark. There is nothing to buy.",
   alternates: { canonical: "/pricing" },
 };
 
-const FREE = [
-  "3 source videos / month",
-  "Videos up to 60 minutes",
-  "Up to 15 ranked clips per video",
-  "Unlimited exports, no watermark",
-  "1080p MP4 + .srt captions",
-  "All 6 caption styles",
-  "Active-speaker reframe",
-  "Transcript search",
+const INCLUDED = [
+  "Unlimited source videos and clips",
+  "Any file length your machine can open",
+  "All 6 caption styles + safe zones",
+  "Active-speaker reframe, split screen, fit + blur",
+  "Jump cuts, 3s hook teaser, punch-in zoom",
+  "1080p MP4 + .srt / .ass / FCPXML / EDL",
+  "TikTok community-guidelines checker",
+  "Batch export as a single zip",
+  "Desktop .exe with native save dialogs",
+  "No account, no watermark, no upload",
 ];
 
-const PRO = [
-  "50 hours of video / month",
-  "Files up to 4 hours",
-  "Batch export every clip",
-  "4K (2160×3840) output",
-  "Brand kit: logo, fonts, colours",
-  "Premiere / Resolve XML with linked media",
-  "YouTube link analysis",
-  "Priority support",
+const HONEST: [string, string][] = [
+  [
+    "Why is it free?",
+    "Rendering happens on your device, so there are no GPUs to rent and no storage to bill. There is no backend to pay for, which is why there is no paywall.",
+  ],
+  [
+    "What is the catch?",
+    "None hidden: ClipForge is open source. Exports carry no watermark, clips never expire, and nothing you make is uploaded or metered.",
+  ],
+  [
+    "Can I use clips commercially?",
+    "Yes. Clips you make from footage you own or are permitted to use are yours, with no watermark and no attribution required.",
+  ],
+  [
+    "Do I need an account?",
+    "No. Settings live in your browser or in the desktop app's local storage, and you can clear them any time from the Help menu.",
+  ],
+  [
+    "How is it funded?",
+    "It is a self-hosted tool: clone the repo, build the .exe yourself, or use the published Windows build. No subscription, no ads.",
+  ],
+  [
+    "What about the old Pro tier?",
+    "It is gone. Batch export, link analysis and the TikTok checker are now in the free build for everyone.",
+  ],
 ];
 
 export default function PricingPage() {
@@ -41,87 +59,55 @@ export default function PricingPage() {
       <main>
         <PageHero
           eyebrow="Pricing"
-          title={<>Free to clip. Pay only when you need <span className="font-serif-i">volume</span>.</>}
-          copy="The expensive part of an AI clipper — decoding and rendering video — happens on your own machine. That is why the free plan can be generous and watermark-free."
+          title={
+            <>
+              Free. No card, no <span className="font-serif-i">paywall</span>, no watermark.
+            </>
+          }
+          copy="The expensive part of an AI clipper — decoding and rendering video — happens on your own machine, so there is nothing to meter. Every feature is unlocked for everyone."
+          cta={{ href: "/studio", label: "Open the studio" }}
+          secondary={{ href: "/download", label: "Download the .exe" }}
         />
 
-        <section className="mx-auto max-w-[1000px] px-5 pb-16">
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-2xl border hairline bg-white p-6">
-              <div className="eyebrow text-[#8a8c94]">Free</div>
-              <div className="mt-2 flex items-baseline gap-1">
-                <span className="font-display text-[40px] font-extrabold tracking-tight">$0</span>
-                <span className="text-[13px] text-[#7b7d85]">/ month</span>
+        <section className="mx-auto max-w-[1000px] px-5 pb-10">
+          <div className="overflow-hidden rounded-3xl border border-[#0e0f13] bg-[#0e0f13] text-white">
+            <div className="relative p-7">
+              <div className="pointer-events-none absolute -right-16 -top-16 h-52 w-52 rounded-full bg-[#c9f24d]/20 blur-3xl" />
+              <div className="relative flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="eyebrow text-[#c9f24d]">Everything included</div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="font-display text-[46px] font-extrabold leading-none tracking-tight">$0</span>
+                    <span className="text-[13px] text-white/50">forever</span>
+                  </div>
+                  <p className="mt-2 max-w-[420px] text-[13px] leading-relaxed text-white/55">
+                    No plan switcher, no upgrade button, no limits enforced by a server. Just the app.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Link href="/studio" className="btn btn-lime">
+                    Start clipping <ArrowRight size={15} />
+                  </Link>
+                  <Link href="/download" className="btn btn-ghost">
+                    Get the .exe
+                  </Link>
+                </div>
               </div>
-              <p className="mt-1 text-[13px] text-[#5c5e66]">No account, no card, no watermark.</p>
-              <Link href="/studio" className="btn btn-primary mt-5 w-full">
-                Start clipping <ArrowRight size={15} />
-              </Link>
-              <ul className="mt-5 space-y-2">
-                {FREE.map((f) => (
-                  <li key={f} className="flex items-start gap-2 text-[13px] text-[#3b3d45]">
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#c9f24d]" />
-                    {f}
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="relative overflow-hidden rounded-2xl border border-[#0e0f13] bg-[#0e0f13] p-6 text-white">
-              <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-[#c9f24d]/20 blur-2xl" />
-              <div className="flex items-center justify-between">
-                <div className="eyebrow text-[#c9f24d]">Pro</div>
-                <span className="rounded-full bg-[#c9f24d] px-2 py-0.5 text-[10px] font-bold text-[#10120a]">MOST POPULAR</span>
-              </div>
-              <div className="mt-2 flex items-baseline gap-1">
-                <span className="font-display text-[40px] font-extrabold tracking-tight">$9.90</span>
-                <span className="text-[13px] text-white/50">/ month</span>
-              </div>
-              <p className="mt-1 text-[13px] text-white/55">Still local, still no watermark. Cancel anytime.</p>
-              <Link href="/studio?plan=pro" className="btn btn-lime mt-5 w-full">
-                Go Pro <ArrowRight size={15} />
-              </Link>
-              <ul className="mt-5 space-y-2">
-                {PRO.map((f) => (
-                  <li key={f} className="flex items-start gap-2 text-[13px] text-white/80">
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#c9f24d]" />
+              <ul className="relative mt-6 grid gap-2 sm:grid-cols-2">
+                {INCLUDED.map((f) => (
+                  <li key={f} className="flex items-start gap-2 text-[13px] text-white/85">
+                    <Check size={13} className="mt-0.5 shrink-0 text-[#c9f24d]" />
                     {f}
                   </li>
                 ))}
               </ul>
             </div>
           </div>
+        </section>
 
-          <div className="mt-8 overflow-hidden rounded-2xl border hairline bg-white">
-            <div className="grid grid-cols-[1.4fr_1fr_1fr] border-b hairline bg-[#fbfaf7] text-[12px] font-semibold">
-              <div className="p-3 text-[#8a8c94]"> </div>
-              <div className="border-l hairline p-3">Free</div>
-              <div className="border-l hairline p-3">Pro</div>
-            </div>
-            {[
-              ["Source videos", "3 / month", "50 hours"],
-              ["Max file length", "60 minutes", "4 hours"],
-              ["Clips per video", "15", "15"],
-              ["Watermark", "None", "None"],
-              ["Max resolution", "1080p", "4K"],
-              ["Batch export", "—", "All clips"],
-              ["XML with linked media", "—", "Included"],
-              ["Brand kit", "Built-in styles", "Logo + fonts + colours"],
-            ].map(([a, b, c], i) => (
-              <div key={a} className={`grid grid-cols-[1.4fr_1fr_1fr] text-[13px] ${i % 2 ? "bg-[#fcfbf8]" : ""}`}>
-                <div className="p-3 font-medium text-[#3b3d45]">{a}</div>
-                <div className="border-l hairline p-3 text-[#5c5e66]">{b}</div>
-                <div className="border-l hairline p-3 font-medium">{c}</div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-8 grid gap-4 sm:grid-cols-3">
-            {[
-              ["Why is it free?", "Rendering on your device means we do not rent GPUs, so the free plan costs us almost nothing to serve."],
-              ["Can I use clips commercially?", "Yes. Clips you make from footage you own or are permitted to use are yours, with no watermark and no attribution required."],
-              ["What happens on cancellation?", "Your exports stay yours. Pro features simply stop being available; nothing is deleted and nothing expires."],
-            ].map(([q, a]) => (
+        <section className="mx-auto max-w-[1000px] px-5 pb-10">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {HONEST.map(([q, a]) => (
               <div key={q} className="rounded-2xl border hairline bg-white p-5">
                 <div className="text-[13.5px] font-semibold">{q}</div>
                 <p className="mt-1.5 text-[12.8px] leading-relaxed text-[#5c5e66]">{a}</p>
@@ -130,12 +116,27 @@ export default function PricingPage() {
           </div>
         </section>
 
+        <Prose>
+          <h2>What you give up by staying local</h2>
+          <p>
+            Nothing is uploaded, so there is no cloud render farm: a 45-second clip renders roughly in real time on your
+            CPU, and a four-hour VOD is best analysed in ranges. That trade — your hardware for your privacy — is what
+            keeps the price at zero.
+          </p>
+          <h3>Do the maths on one project</h3>
+          <p>
+            Upload-first clippers charge per minute of source video. A two-hour interview is ~120 metered minutes every
+            time you re-run it with a new brief. Here you can re-rank ten times and export ten versions for the same
+            price: nothing.
+          </p>
+        </Prose>
+
         <CtaBand />
         <RelatedLinks
           links={[
             { href: "/examples", label: "See real clip output" },
             { href: "/#compare", label: "ClipForge vs upload-first tools" },
-            { href: "/support", label: "Billing & support" },
+            { href: "/tiktok-community-guidelines-checker", label: "TikTok guidelines checker" },
           ]}
         />
       </main>

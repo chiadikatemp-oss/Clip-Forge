@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Menu, X, ChevronDown, Sparkles, MonitorDown } from "lucide-react";
 import { Logo } from "./Logo";
-import { useStudio } from "@/lib/store";
 
 const LINKS = [
   {
@@ -34,7 +33,6 @@ export function SiteNav({ variant = "light" }: { variant?: "light" | "dark" }) {
   const [open, setOpen] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
-  const { plan } = useStudio();
   const dark = variant === "dark";
 
   useEffect(() => {
@@ -132,11 +130,6 @@ export function SiteNav({ variant = "light" }: { variant?: "light" | "dark" }) {
             <Sparkles size={14} />
             Clip a video
           </Link>
-          {plan === "pro" && (
-            <span className="hidden rounded-full border border-[#c9f24d]/40 bg-[#c9f24d]/15 px-2 py-1 text-[10px] font-bold tracking-wider text-[#5d7a0a] md:block">
-              PRO
-            </span>
-          )}
           <button
             className={`btn btn-icon lg:hidden ${dark ? "text-white" : "text-[#0e0f13]"}`}
             onClick={() => setOpen(!open)}

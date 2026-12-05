@@ -29,6 +29,7 @@ export type RenderProgress = (p: { stage: string; pct: number; note?: string }) 
 let ffmpegSingleton: any = null;
 let ffmpegLoading: Promise<any> | null = null;
 let ffmpegLogs: string[] = [];
+let ffmpegWarmed = false;
 
 export async function loadFFmpeg(onNote?: (s: string) => void): Promise<any> {
   if (ffmpegSingleton) return ffmpegSingleton;
@@ -65,6 +66,14 @@ export async function loadFFmpeg(onNote?: (s: string) => void): Promise<any> {
       } catch {}
     }
     ffmpegSingleton = ff;
+    if (!ffmpegWarmed) {
+      ffmpegWarmed = true;
+      try {
+        // first exec pays a one-off module init; do it now so the first export
+        // does not sit at "0%" for several seconds
+        await ff.exec(["-version"]);
+      } catch {}
+    }
     return ff;
   })();
   try {
@@ -73,6 +82,17 @@ export async function loadFFmpeg(onNote?: (s: string) => void): Promise<any> {
     ffmpegLoading = null;
     throw e;
   }
+}
+
+/** start loading the engine in the background (idle callback, never throws) */
+export function warmFFmpeg() {
+  if (ffmpegSingleton || ffmpegLoading) return;
+  const start = () => {
+    loadFFmpeg().catch(() => {});
+  };
+  const ric = (globalThis as any).requestIdleCallback as ((cb: () => void, o?: any) => void) | undefined;
+  if (ric) ric(start, { timeout: 4000 });
+  else setTimeout(start, 1200);
 }
 
 export function ffmpegTail(n = 20) {

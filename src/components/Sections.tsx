@@ -265,8 +265,8 @@ export function FeatureGrid() {
 const ROWS: [string, string, string][] = [
   ["Wait before AI starts", "None — the file opens locally", "Upload time for the whole file (GBs for long 4K)"],
   ["Where your video goes", "Stays on your device", "Stored on the vendor's servers"],
-  ["Free plan watermark", "No watermark", "Often watermarked"],
-  ["Free plan limit", "3 videos/month, up to 60 min each", "Usually a monthly pool of minutes"],
+  ["Watermark", "None, ever", "Often watermarked"],
+  ["Limits", "None — unlimited videos and exports", "Usually a monthly pool of minutes"],
   ["Clip expiry", "Your MP4s are yours", "Projects often expire after days on free plans"],
   ["Cuts", "Snapped to word boundaries, editable per word", "Timeline trimming"],
 ];
@@ -373,7 +373,7 @@ const FAQ = [
   },
   {
     q: "Is ClipForge really free? Is there a watermark?",
-    a: "Yes. The free plan has no watermark and needs no account: up to 3 source videos a month, each up to 60 minutes, with unlimited exports of the clips it finds. It can stay free because the heavy work — decoding and rendering video — happens on your own device instead of on rented GPUs.",
+    a: "Yes. It is free with no watermark and no account: unlimited source videos, unlimited clips and unlimited exports. There is nothing to buy. It can stay free because the heavy work — decoding and rendering video — happens on your own device instead of on rented GPUs.",
   },
   {
     q: "Is my video uploaded anywhere?",
@@ -470,13 +470,13 @@ export function FinalCta() {
       />
       <div className="relative mx-auto max-w-[760px] px-5 text-center">
         <Reveal>
-          <div className="eyebrow mb-4 text-[#c9f24d]">Free · no watermark · no sign-up</div>
+          <div className="eyebrow mb-4 text-[#c9f24d]">Free · no watermark · no sign-up · no paywall</div>
           <h2 className="display-hero" style={{ fontSize: "clamp(32px, 5vw, 56px)" }}>
             Your next ten shorts are <span className="font-serif-i">already recorded</span>.
           </h2>
           <p className="mx-auto mt-5 max-w-[520px] text-[15px] leading-relaxed text-white/60">
-            Drop a long video and watch it become a week of vertical clips. Need more? Pro is $9.90/month for 50 hours
-            of video and 4-hour files.
+            Drop a long video and watch it become a week of vertical clips. Everything is unlocked — batch export, the
+            TikTok guidelines checker, the desktop app — and there is no plan to upgrade to.
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link href="/studio" className="btn btn-lime">

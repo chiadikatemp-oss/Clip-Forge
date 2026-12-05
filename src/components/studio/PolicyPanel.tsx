@@ -11,6 +11,7 @@ import {
   Eye,
   Flag,
   Info,
+  Link2,
   Music2,
   Scissors,
   ShieldAlert,
@@ -24,12 +25,17 @@ import {
   POLICY_RULES,
   RISK_LABEL,
   buildPostKit,
-  checkAll,
   trimSuggestion,
   type Finding,
-  type PolicyReport,
   type PolicyRisk,
 } from "@/lib/tiktok";
+import {
+  TIKTOK_POLICIES,
+  policiesFor,
+  type GuidelineId,
+  type LinkScan,
+  type Verdict,
+} from "@/lib/tiktok-official";
 import type { StudioSettings } from "@/lib/store";
 
 const GUIDELINES = "https://www.tiktok.com/community-guidelines/en/";
@@ -45,6 +51,9 @@ export type PolicyPanelProps = {
   clips: Clip[];
   settings: StudioSettings;
   selected: Clip | null;
+  verdict: Verdict;
+  linkScan: LinkScan | null;
+  onScanLink: (url: string) => Promise<LinkScan>;
   onClose: () => void;
   onSelect: (id: string) => void;
   /** zero the flagged words in this clip */
@@ -65,6 +74,9 @@ export function PolicyPanel({
   clips,
   settings,
   selected,
+  verdict,
+  linkScan,
+  onScanLink,
   onClose,
   onSelect,
   onBleep,
@@ -74,18 +86,16 @@ export function PolicyPanel({
   notify,
 }: PolicyPanelProps) {
   const [filter, setFilter] = useState<"all" | PolicyRisk>("all");
+  const [link, setLink] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [tab, setTab] = useState<"check" | "kit">("check");
 
-  const report: PolicyReport = useMemo(
-    () =>
-      checkAll(clips, {
-        captionStyle: settings.captionStyle,
-        safeZones: settings.safeZones,
-        aspect: settings.aspect,
-        logo: !!settings.logoUrl,
-      }),
-    [clips, settings.captionStyle, settings.safeZones, settings.aspect, settings.logoUrl],
+  const report = verdict.report;
+
+  const usedPolicies: GuidelineId[] = useMemo(
+    () => policiesFor([...report.clips.flatMap((c) => c.findings), ...report.global]),
+    [report],
   );
 
   const total = report.clips.reduce((n, c) => n + c.findings.length, 0) + report.global.length;
@@ -117,8 +127,12 @@ export function PolicyPanel({
             <div>
               <div className="text-[13.5px] font-semibold">TikTok community guidelines</div>
               <div className="text-[10.5px] text-white/40">
-                {total} thing{total === 1 ? "" : "s"} to look at across {report.overall.total} clip
-                {report.overall.total === 1 ? "" : "s"} · heuristics, not a guarantee
+                {verdict.blocked.size > 0
+                  ? `${verdict.blocked.size} clip${verdict.blocked.size === 1 ? "" : "s"} blocked from rendering`
+                  : `${total} thing${total === 1 ? "" : "s"} to look at across ${report.overall.total} clip${
+                      report.overall.total === 1 ? "" : "s"
+                    }`}{" "}
+                · local rules, not a guarantee
               </div>
             </div>
           </div>
@@ -148,6 +162,17 @@ export function PolicyPanel({
               Rules <ExternalLink size={9} />
             </a>
           </div>
+
+          {verdict.blocked.size > 0 && (
+            <div className="mt-2 flex items-start gap-2 rounded-xl border border-[#ff6a4d]/40 bg-[#ff6a4d]/10 px-3 py-2">
+              <ShieldAlert size={13} className="mt-0.5 shrink-0 text-[#ff8b74]" />
+              <div className="min-w-0 text-[10.5px] leading-snug text-[#ffb9ab]">
+                <span className="font-semibold">Clipping is blocked for {verdict.blocked.size} clip(s).</span>{" "}
+                Rendering is disabled until the flagged words are bleeped or the sentence is cut — TikTok removes this
+                content, so the export would only waste your time.
+              </div>
+            </div>
+          )}
 
           <div className="mt-2.5 flex flex-wrap gap-1">
             {(["all", "community", "copyright", "ad", "quality"] as const).map((f) => (
@@ -240,6 +265,85 @@ export function PolicyPanel({
             </div>
           ) : (
             <div className="space-y-2">
+              {/* link scan */}
+              <div className="rounded-xl border border-[#4b4ef0]/30 bg-[#4b4ef0]/8 p-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/85">
+                  <Link2 size={12} className="text-[#a8b0ff]" /> Scan a link
+                </div>
+                <div className="mt-1.5 flex gap-1.5">
+                  <input
+                    value={link}
+                    onChange={(e) => setLink(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && link.trim()) {
+                        setScanning(true);
+                        onScanLink(link.trim()).finally(() => setScanning(false));
+                      }
+                    }}
+                    placeholder="YouTube, TikTok or Vimeo URL"
+                    className="min-w-0 flex-1 rounded-lg border border-white/12 bg-black/30 px-2 py-1.5 text-[11px] text-white outline-none placeholder:text-white/25 focus:border-[#a8b0ff]/50"
+                  />
+                  <button
+                    onClick={() => {
+                      if (!link.trim()) return;
+                      setScanning(true);
+                      onScanLink(link.trim()).finally(() => setScanning(false));
+                    }}
+                    disabled={scanning}
+                    className="shrink-0 rounded-lg bg-[#4b4ef0] px-2.5 py-1.5 text-[10.5px] font-semibold text-white hover:bg-[#5f62f5] disabled:opacity-50"
+                  >
+                    {scanning ? "Scanning…" : "Scan"}
+                  </button>
+                </div>
+                {linkScan && (
+                  <div className="mt-2 rounded-lg border border-white/10 bg-black/25 p-2">
+                    <div className="flex items-start gap-1.5">
+                      <span
+                        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${
+                          linkScan.blocked ? "bg-[#ff6a4d]" : linkScan.level === "review" ? "bg-[#ffd166]" : "bg-[#3ee6b0]"
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[11px] font-semibold text-white/85">
+                          {linkScan.title || linkScan.error || "Link checked"}
+                        </div>
+                        {linkScan.author && <div className="text-[9.5px] text-white/40">{linkScan.author}</div>}
+                        {linkScan.findings.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {linkScan.findings.map((f) => (
+                              <span key={f.id} className="rounded bg-[#ff6a4d]/15 px-1 py-0.5 text-[9px] text-[#ff9c88]">
+                                {POLICY_RULES[f.rule].name}: {f.hits.join(", ")}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {linkScan.policies.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {linkScan.policies.map((id) => {
+                              const p = TIKTOK_POLICIES.find((x) => x.id === id);
+                              return p ? (
+                                <a
+                                  key={id}
+                                  href={p.href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="rounded bg-white/8 px-1 py-0.5 text-[9px] text-white/55 hover:text-white"
+                                >
+                                  {p.title} ↗
+                                </a>
+                              ) : null;
+                            })}
+                          </div>
+                        )}
+                        <p className="mt-1 text-[9.5px] leading-snug text-white/40">
+                          {linkScan.error || linkScan.note}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {report.global.map((f) => (
                 <FindingRow key={f.id} f={f} rule={POLICY_RULES[f.rule]} />
               ))}
@@ -308,9 +412,18 @@ export function PolicyPanel({
                       {c.score}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12px] font-semibold text-white/90">{c.clip.title}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[12px] font-semibold text-white/90">{c.clip.title}</span>
+                        {verdict.blocked.has(c.clip.id) && (
+                          <span className="shrink-0 rounded bg-[#ff6a4d] px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-white">
+                            blocked
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] text-white/40">
-                        {c.findings.length} finding{c.findings.length === 1 ? "" : "s"} · {c.clip.words.length} words
+                        {verdict.blocked.has(c.clip.id)
+                          ? verdict.reasons[c.clip.id]
+                          : `${c.findings.length} finding${c.findings.length === 1 ? "" : "s"} · ${c.clip.words.length} words`}
                       </div>
                     </div>
                     <ChevronDown size={13} className={`shrink-0 text-white/35 transition ${open === c.clip.id ? "rotate-180" : ""}`} />
@@ -349,6 +462,42 @@ export function PolicyPanel({
                   )}
                 </div>
               ))}
+
+              <div className="rounded-xl border border-white/8 bg-white/[0.02] p-3">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-white/35">
+                    Official policies used
+                  </span>
+                  <a href={GUIDELINES} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[9.5px] text-white/45 hover:text-white">
+                    tiktok.com/community-guidelines <ExternalLink size={9} />
+                  </a>
+                </div>
+                <div className="space-y-1">
+                  {TIKTOK_POLICIES.map((p) => {
+                    const used = usedPolicies.includes(p.id);
+                    return (
+                      <a
+                        key={p.id}
+                        href={p.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`flex items-start gap-1.5 rounded-md px-1.5 py-1 text-[10px] transition hover:bg-white/5 ${
+                          used ? "text-white/80" : "text-white/40"
+                        }`}
+                      >
+                        <span className={`mt-1 h-1 w-1 shrink-0 rounded-full ${used ? "bg-[#ffd166]" : "bg-white/20"}`} />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-semibold">{p.title}</span>
+                          <span className="ml-1 rounded bg-white/6 px-1 text-[8.5px] uppercase tracking-wide text-white/40">
+                            {p.verdict}
+                          </span>
+                          <span className="block text-[9.5px] leading-snug text-white/35">{p.summary}</span>
+                        </span>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="flex items-center gap-2 rounded-xl border border-white/8 bg-white/[0.02] px-3 py-2 text-[10.5px] text-white/50">
                 <Eye size={11} className="shrink-0" />

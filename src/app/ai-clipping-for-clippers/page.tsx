@@ -21,7 +21,7 @@ export default function Page() {
           title={<>Volume work, <span className="font-serif-i">zero</span> per-clip cost</>}
           copy="When you post 20 clips a day, per-minute pricing eats the margin. ClipForge renders locally, so the hundredth export costs the same as the first: nothing."
           cta={{ href: "/studio", label: "Start a campaign" }}
-          secondary={{ href: "/pricing", label: "Pro plan" }}
+          secondary={{ href: "/download", label: "Get the .exe" }}
         />
         <SceneStrip start={96.6} end={110.6} caption="Trust compounds faster than growth." />
         <FeatureRows

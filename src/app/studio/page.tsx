@@ -20,14 +20,14 @@ import {
   Upload,
   Wand2,
   X,
-  Zap,
   Check,
-  Crown,
   List,
   SlidersHorizontal,
   Info,
   Clock,
   ShieldCheck,
+  ShieldAlert,
+  VolumeX,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { Player } from "@/components/studio/Player";
@@ -36,6 +36,7 @@ import { Inspector } from "@/components/studio/Inspector";
 import { Timeline } from "@/components/studio/Timeline";
 import { ExportPanel, type ExportJob } from "@/components/studio/ExportPanel";
 import { PolicyPanel } from "@/components/studio/PolicyPanel";
+import { derivePolicy, evaluate, scanLink, type LinkScan, type Verdict } from "@/lib/tiktok-official";
 import { useAnalysis } from "@/lib/useAnalysis";
 import { useStudio, DEFAULT_SETTINGS, type StudioSettings } from "@/lib/store";
 import { takePending } from "@/lib/pending";
@@ -45,6 +46,9 @@ import type { StageLayout } from "@/lib/stage";
 import { DEMO } from "@/lib/demo";
 import { sentences, scoreClips, toSrt } from "@/lib/transcript";
 import { buildTimeline, toOutput } from "@/lib/timeline";
+import { decodeAudio, sliceAudio } from "@/lib/audio";
+import { warmFFmpeg } from "@/lib/export";
+import { zip } from "@/lib/zip";
 import { buildAss, buildEDL, buildFCPXML, download, renderWithCanvas, renderWithFFmpeg } from "@/lib/export";
 import { fmtBytes, fmtDuration, fmtTime, slug } from "@/lib/format";
 import {
@@ -182,8 +186,6 @@ const STAGES: { id: string; label: string }[] = [
 ];
 
 export default function StudioPage() {
-  const { plan, setPlan } = useStudio();
-  const pro = plan === "pro";
   const [settings, setSettingsState] = useState<StudioSettings>(DEFAULT_SETTINGS);
   const setSettings = (p: Partial<StudioSettings>) => setSettingsState((s) => ({ ...s, ...p }));
 
@@ -221,14 +223,36 @@ export default function StudioPage() {
   const busy = ["probe", "audio", "transcribe", "score"].includes(analysis.stage);
   const selected = clips.find((c) => c.id === selectedId) || clips[0] || null;
 
+  /* ---------------------------------------------- TikTok pre-flight verdict */
+  const policy = useMemo(
+    () => derivePolicy(settings),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings.aspect, settings.captionStyle, settings.safeZones, settings.logoUrl],
+  );
+  const verdict: Verdict = useMemo(() => evaluate(clips, policy), [clips, policy]);
+  const blockedIds = verdict.blocked;
+  const [linkScan, setLinkScan] = useState<LinkScan | null>(null);
+  const batchRef = useRef(0);
+  const jobsRef = useRef<ExportJob[]>([]);
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
+  const abortRef = useRef(false);
+
   /* ---------------------------------------------------- thumbnails */
+  const thumbQueue = useRef(0);
   const grabThumbs = useCallback(
     async (list: Clip[], video: HTMLVideoElement | null) => {
       if (!video) return;
-      for (const c of list.slice(0, 15)) {
+      // one batch at a time: seeking while the analyst is still working makes
+      // the preview stutter, and a thrown seek used to abort the whole loop
+      const run = ++thumbQueue.current;
+      for (const c of list.slice(0, 12)) {
+        if (run !== thumbQueue.current) return;
         if (thumbCache.current.has(c.id)) continue;
         try {
-          await seekVideo(video, Math.min(video.duration - 0.1, c.start + 0.4));
+          await seekVideo(video, Math.min(Math.max(0, (video.duration || 0) - 0.1), c.start + 0.4));
+          if (!video.videoWidth) continue;
           const cv = document.createElement("canvas");
           cv.width = 120;
           cv.height = 176;
@@ -245,13 +269,18 @@ export default function StudioPage() {
     [],
   );
 
+  // warm the ffmpeg engine in the background: first export starts instantly
+  useEffect(() => {
+    const t = setTimeout(() => warmFFmpeg(), 4000);
+    return () => clearTimeout(t);
+  }, []);
+
   /* ---------------------------------------------------- boot from landing */
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.get("plan") === "pro") setPlan("pro");
     } catch {}
     let demoFlag = false;
     let sampleFlag = false;
@@ -422,9 +451,37 @@ export default function StudioPage() {
     setSelectedId(null);
     setDecoded(null);
     localStorage.setItem("clipforge.lastSource", "upload");
-    const bigFile = file.size > 120 * 1024 * 1024 || (next.duration || 0) > 1500;
+    const dur = next.duration || 0;
+    const bigFile = file.size > 90 * 1024 * 1024 || dur > 900;
     if (bigFile) {
-      notify("Large file: using the player's own audio track (no full PCM decode)");
+      // decode 6 minutes from the head, or 4 evenly spaced slices, instead of
+      // unpacking an hour of PCM into memory: the UI stays responsive
+      const slices: [number, number][] =
+        dur > 3600 ? [[0, 150], [dur / 3, dur / 3 + 150], [(dur * 2) / 3, (dur * 2) / 3 + 150]] : [[0, 360]];
+      const parts: { at: number; buffer: AudioBuffer }[] = [];
+      let peak = 0;
+      let energy: number[] = [];
+      for (const [a, b] of slices) {
+        try {
+          const blob = await sliceAudio(file, a, Math.min(dur, b));
+          const d = await decodeAudio(blob, `slice:${file.name}:${Math.round(a)}`);
+          parts.push({ at: a, buffer: d.buffer });
+          peak = Math.max(peak, d.peak);
+          energy = energy.concat(d.energy);
+        } catch {}
+      }
+      if (parts.length) {
+        const first = parts[0].buffer;
+        setDecoded({
+          buffer: first,
+          duration: dur,
+          energy,
+          silences: [],
+          peak,
+          rms: 0.1,
+        });
+        notify(`Large file (${Math.round(dur / 60)} min): sampled audio for speed, export still uses the full file`);
+      }
     }
     try {
       const out = await analysis.analyse({
@@ -617,6 +674,19 @@ export default function StudioPage() {
     [selected, settings.bleep, settings.bleeps, settings.fillerCut, settings.hookTeaser],
   );
 
+  function bleepSpansFor(clip: Clip, f: { hits: string[]; at?: number }) {
+    const hits = f.hits.map((h) => h.toLowerCase().replace(/[^a-z0-9']/g, ""));
+    const spans = clip.words
+      .filter((w) => {
+        const t = w.text.toLowerCase().replace(/[^a-z0-9']/g, "");
+        return !!t && hits.some((h) => h && (t === h || (h.includes("") && t.startsWith(h) && h.length > 2)));
+      })
+      .map((w) => ({ start: w.start, end: w.end + 0.02 }));
+    if (spans.length) return spans;
+    const w = clip.words.find((x) => f.at != null && Math.abs(x.start - f.at) < 0.06);
+    return w ? [{ start: w.start, end: w.end + 0.02 }] : [];
+  }
+
   function addBleeps(clipId: string, spans: { start: number; end: number }[]) {
     if (!spans.length) return;
     setSettings({ bleeps: [...settings.bleeps, ...spans].sort((a, b) => a.start - b.start) });
@@ -625,11 +695,21 @@ export default function StudioPage() {
 
   async function exportClips(which: Clip[]) {
     if (!which.length) return notify("Nothing to export");
-    if (!pro && which.length > 1) {
-      notify("Free plan exports one clip at a time — Pro exports all");
-      which = which.slice(0, 1);
+    const blocked = which.filter((c) => blockedIds.has(c.id));
+    if (blocked.length) {
+      if (blocked.length === which.length) {
+        const why = verdict.reasons[blocked[0].id] || "a guideline violation";
+        notify(`Blocked by the TikTok check — ${why}. Bleep or cut it first.`);
+        setShowPolicy(true);
+        return;
+      }
+      // keep the batch but drop what TikTok removes; the user sees the reason
+      notify(`${blocked.length} clip${blocked.length === 1 ? "" : "s"} skipped — blocked by the TikTok check`);
+      which = which.filter((c) => !blockedIds.has(c.id));
     }
+    const batch = ++batchRef.current;
     setShowExport(true);
+    void warmFFmpeg();
     const { drawStage, OUT_SIZE } = await import("@/lib/stage");
     const { paintDemoFrame } = await import("@/lib/demo");
     const logo = await loadLogo(settings.logoUrl);
@@ -651,10 +731,12 @@ export default function StudioPage() {
     const video = src?.video || null;
 
     for (const clip of which) {
-      const id = `${clip.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (batch !== batchRef.current) return; // a newer export replaced this one
+      const id = `job-${clip.id}`;
+      // re-exporting a clip updates its row instead of stacking duplicates
       setJobs((j) => [
         { id, clipId: clip.id, title: clip.title, status: "rendering", pct: 2, note: "Preparing frames…" },
-        ...j,
+        ...j.filter((x) => x.id !== id),
       ]);
       const patch = (p: Partial<ExportJob>) =>
         setJobs((j) => j.map((x) => (x.id === id ? { ...x, ...p } : x)));
@@ -745,6 +827,55 @@ export default function StudioPage() {
       } catch (e: any) {
         patch({ status: "error", error: e?.message || "Render failed" });
       }
+    }
+    if (batch !== batchRef.current) return;
+    await finishBatch(which, batch);
+  }
+
+  /** after a batch: one zip with every MP4 + caption/timeline sidecars */
+  async function finishBatch(which: Clip[], batch: number) {
+    const ids = which.map((c) => `job-${c.id}`);
+    // the last job flips to "done" in a state update we have not seen yet
+    await new Promise((r) => setTimeout(r, 150));
+    const done = jobsRef.current.filter((j) => ids.includes(j.id) && j.status === "done" && j.blob);
+    if (done.length < 2 || batch !== batchRef.current) return;
+    const entries: { name: string; data: Uint8Array | Blob | string }[] = [];
+    for (const j of done) {
+      const clip = clips.find((c) => c.id === j.clipId);
+      entries.push({ name: `${slug(j.title)}.${j.ext || "mp4"}`, data: j.blob! });
+      if (clip) {
+        entries.push({ name: "captions/" + slug(j.title) + ".srt", data: toSrt(clip.words, clip.start) });
+        if (settings.captionStyle !== "off") {
+          entries.push({
+            name: "captions/" + slug(j.title) + ".ass",
+            data: buildAss({
+              words: clip.words,
+              start: clip.start,
+              end: clip.end,
+              style: settings.captionStyle,
+              brandColor: settings.brandColor,
+              aspect: settings.aspect,
+            }),
+          });
+        }
+      }
+    }
+    entries.push({
+      name: "README.txt",
+      data: `ClipForge batch export\n${done.length} clips · ${settings.aspect} · ${
+        settings.captionStyle === "off" ? "no captions" : settings.captionStyle + " captions"
+      }\nPassed the TikTok pre-flight check (no blocked content in this batch).\n`,
+    });
+    try {
+      const blob = await zip(entries);
+      const res = await saveExport(blob, `clipforge-batch-${done.length}-clips.zip`);
+      notify(
+        res.usedDesktop
+          ? `Batch saved to ${res.path || "Downloads/ClipForge"}`
+          : "Batch downloaded as a zip",
+      );
+    } catch (e: any) {
+      notify(e?.message || "Could not build the batch zip");
     }
   }
 
@@ -982,6 +1113,9 @@ export default function StudioPage() {
             title="TikTok community guidelines checker"
           >
             <ShieldCheck size={14} /> <span className="hidden sm:inline">TikTok check</span>
+            {blockedIds.size > 0 && (
+              <span className="rounded bg-[#ff6a4d] px-1 text-[9px] font-bold text-white">{blockedIds.size}</span>
+            )}
           </button>
           <button
             onClick={() => setShowHelp(true)}
@@ -991,7 +1125,9 @@ export default function StudioPage() {
             <HelpCircle size={16} />
           </button>
           <div className="relative">
-            <PlanMenu pro={pro} setPlan={setPlan} />
+            <span className="hidden items-center gap-1 rounded-lg border border-[#3ee6b0]/30 bg-[#3ee6b0]/10 px-2 py-1.5 text-[10.5px] font-semibold text-[#67f0c4] sm:flex">
+              <Check size={11} /> Free · everything unlocked
+            </span>
           </div>
           <button onClick={() => setShowExport(true)} className="btn btn-lime btn-sm">
             <Film size={13} /> Export
@@ -1017,11 +1153,47 @@ export default function StudioPage() {
             scoring={busy}
             thumbFor={(c) => thumbCache.current.get(c.id) || null}
             demo={srcInfo.demo}
+            blocked={blockedIds}
+            blockedReason={verdict.reasons}
           />
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col bg-[#0b0c11]">
-          <div className="min-h-0 flex-1 p-2 lg:p-3" data-player-box>
+          <div className="relative min-h-0 flex-1 p-2 lg:p-3" data-player-box>
+            {selected && blockedIds.has(selected.id) && (
+              <div className="absolute inset-2 z-20 flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-[#ff6a4d]/40 bg-[#0b0c11]/92 p-6 text-center backdrop-blur-sm lg:inset-3">
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#ff6a4d]/15 text-[#ff8b74]">
+                  <ShieldAlert size={20} />
+                </span>
+                <div className="text-[13.5px] font-semibold text-white">Clipping blocked for this clip</div>
+                <p className="max-w-[420px] text-[11.5px] leading-relaxed text-white/55">
+                  {verdict.reasons[selected.id] || "It breaks a TikTok guideline that leads to removal"}. Rendering is
+                  disabled until you bleep the words or cut the sentence — the rest of the project keeps working.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      const cp = verdict.report.clips.find((c) => c.clip.id === selected.id);
+                      const spans = (cp?.findings || [])
+                        .filter((f) => f.where === "words" && f.fix?.kind === "bleep")
+                        .flatMap((f) => bleepSpansFor(selected, f));
+                      if (!spans.length) return notify("No auto-fix for this one — cut it instead");
+                      addBleeps(selected.id, spans);
+                      notify("Bleeped — re-export to hear it");
+                    }}
+                    className="btn rounded-lg bg-[#c9f24d] px-3 py-1.5 text-[11.5px] font-semibold text-[#10120a] hover:bg-[#d6fa6a]"
+                  >
+                    <VolumeX size={12} /> Bleep the words
+                  </button>
+                  <button
+                    onClick={() => setShowPolicy(true)}
+                    className="btn rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[11.5px] text-white/80 hover:bg-white/12"
+                  >
+                    Why?
+                  </button>
+                </div>
+              </div>
+            )}
             {selected ? (
               <Player
                 key={`${selected.id}-${projectId}`}
@@ -1036,6 +1208,7 @@ export default function StudioPage() {
                 playing={playing}
                 bleeps={settings.bleep ? previewBleeps : []}
                 bleepCard={settings.bleepCard}
+                locked={blockedIds.has(selected.id)}
                 onTime={(out) => setPlayhead((selected?.start || 0) + out)}
               />
             ) : (
@@ -1089,16 +1262,22 @@ export default function StudioPage() {
           <div className="flex flex-wrap items-center gap-1.5 border-t border-white/8 bg-[#111319] px-3 py-2">
             <button
               onClick={() => exportClips(selected ? [selected] : liveClips.slice(0, 1))}
-              className="btn rounded-lg bg-[#c9f24d] px-3 py-1.5 text-[11.5px] font-semibold text-[#10120a] hover:bg-[#d6fa6a]"
+              disabled={!!selected && blockedIds.has(selected.id)}
+              title={selected && blockedIds.has(selected.id) ? "Blocked by the TikTok check" : "Export this clip"}
+              className="btn rounded-lg bg-[#c9f24d] px-3 py-1.5 text-[11.5px] font-semibold text-[#10120a] hover:bg-[#d6fa6a] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-white/35"
             >
-              <Download size={13} /> Export clip
+              {selected && blockedIds.has(selected.id) ? <ShieldAlert size={13} /> : <Download size={13} />} Export clip
             </button>
             <button
               onClick={() => exportClips(liveClips)}
               className="btn rounded-lg border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11.5px] text-white/75 hover:bg-white/10"
             >
               <MonitorPlay size={13} /> Export all
-              {!pro && <span className="ml-1 rounded bg-[#4b4ef0] px-1 text-[8.5px] font-bold uppercase">pro</span>}
+              {blockedIds.size > 0 && (
+                <span className="ml-1 rounded bg-[#ff6a4d]/20 px-1 text-[8.5px] font-bold uppercase text-[#ff8b74]">
+                  {blockedIds.size} blocked
+                </span>
+              )}
             </button>
             <span className="mx-1 h-4 w-px bg-white/10" />
             <button onClick={exportAss} className="btn rounded-lg px-2.5 py-1.5 text-[11.5px] text-white/55 hover:bg-white/10">
@@ -1154,11 +1333,7 @@ export default function StudioPage() {
                 const c = clips.find((x) => x.id === j.clipId);
                 if (c) exportClips([c]);
               }}
-              pro={pro}
-              onUpgrade={() => {
-                setPlan("pro");
-                notify("Pro unlocked on this device — enjoy");
-              }}
+
             />
           </div>
         </div>
@@ -1194,6 +1369,8 @@ export default function StudioPage() {
                 scoring={busy}
                 thumbFor={(c) => thumbCache.current.get(c.id) || null}
                 demo={srcInfo.demo}
+                blocked={blockedIds}
+                blockedReason={verdict.reasons}
               />
             ) : selected ? (
               <Inspector
@@ -1215,6 +1392,14 @@ export default function StudioPage() {
           clips={clips}
           settings={settings}
           selected={selected}
+          verdict={verdict}
+          linkScan={linkScan}
+          onScanLink={async (url) => {
+            setLinkScan({ url, kind: "unknown", ok: false, findings: [], level: "clear", blocked: false, policies: [], note: "Checking the link…" });
+            const res = await scanLink(url);
+            setLinkScan(res);
+            return res;
+          }}
           onClose={() => setShowPolicy(false)}
           onSelect={(id) => {
             setSelectedId(id);
@@ -1299,57 +1484,6 @@ function AnalysisBar({ analysis, src }: { analysis: any; src: { demo: boolean } 
   );
 }
 
-function PlanMenu({ pro, setPlan }: { pro: boolean; setPlan: (p: "free" | "pro") => void }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
-          pro ? "border-[#c9f24d]/40 bg-[#c9f24d]/15 text-[#c9f24d]" : "border-white/12 bg-white/[0.05] text-white/60"
-        }`}
-      >
-        {pro ? <Crown size={12} /> : <Zap size={12} />}
-        {pro ? "Pro" : "Free"}
-        <ChevronDown size={11} />
-      </button>
-      {open && (
-        <div className="absolute right-0 top-full z-40 mt-1 w-[230px] anim-swap rounded-xl border border-white/10 bg-[#1a1c24] p-2 shadow-2xl">
-          <button
-            onClick={() => {
-              setPlan("free");
-              setOpen(false);
-            }}
-            className="flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left hover:bg-white/5"
-          >
-            <Zap size={14} className="mt-0.5 text-white/50" />
-            <div>
-              <div className="text-[11.5px] font-semibold text-white">Free</div>
-              <div className="text-[9.5px] text-white/40">3 videos/mo · 60 min · no watermark</div>
-            </div>
-          </button>
-          <button
-            onClick={() => {
-              setPlan("pro");
-              setOpen(false);
-            }}
-            className="flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left hover:bg-white/5"
-          >
-            <Crown size={14} className="mt-0.5 text-[#c9f24d]" />
-            <div>
-              <div className="text-[11.5px] font-semibold text-white">Pro · $9.90/mo</div>
-              <div className="text-[9.5px] text-white/40">50 h/mo · 4 h files · batch export · 4K</div>
-            </div>
-          </button>
-          <div className="mt-1 border-t border-white/8 px-2 py-1.5 text-[9px] leading-relaxed text-white/30">
-            Plans are enforced locally in this build.
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
-
 function HelpSheet({ onClose, onDemo, onUpload }: { onClose: () => void; onDemo: () => void; onUpload: () => void }) {
   const keys = [
     ["Space", "Play / pause the current clip"],
@@ -1402,8 +1536,8 @@ function HelpSheet({ onClose, onDemo, onUpload }: { onClose: () => void; onDemo:
           </div>
         </div>
         <div className="mt-3 flex items-center gap-1.5 rounded-xl border border-[#c9f24d]/25 bg-[#c9f24d]/8 p-2.5 text-[10.5px] text-[#c9f24d]">
-          <Zap size={12} /> Free plan: 3 source videos a month, 60 minutes each. Exports never expire and carry no
-          watermark.
+          <Check size={12} /> Everything is unlocked: unlimited clips, 1080p exports, no watermark, no account, no
+          paywall. Files never leave this device.
         </div>
       </div>
     </div>

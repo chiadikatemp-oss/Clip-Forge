@@ -194,6 +194,7 @@ export type PolicyReport = {
 /* ------------------------------------------------------------- lexicons */
 
 const PROFANITY = [
+  "fuck", "fkd", "f*ck", "fuk", "wtf", "sh1t", "b1tch", "phuck", "fack", "fcuk", "stfu", "ffs",
   "fuck", "fucking", "fucked", "fucker", "motherfucker", "shit", "shitty", "bullshit", "bitch",
   "bastard", "asshole", "arsehole", "dick", "prick", "cunt", "twat", "ass", "damn", "goddamn",
   "hell", "crap", "piss", "slut", "whore", "retard", "retarded", "porn", "pornography",
@@ -205,23 +206,32 @@ const SLURS = [
 ];
 
 const HARASSMENT = [
+  "kys", "you're worthless", "youre worthless", "nobody cares about you", "go die", "kill urself",
+  "get lost", "you suck", "brain dead", "braindead", "subhuman", "vermin", "parasite", "clown show",
   "idiot", "moron", "stupid", "dumbass", "loser", "clown", "pathetic", "worthless", "ugly",
   "fat", "disgusting", "kill yourself", "kys", "nobody likes you", "shut up", "freak", "psycho",
   "scum", "trash", "hate you", "hate him", "hate her", "hate them",
 ];
 
 const VIOLENCE = [
+  "unalive", "unalived", "grape", "grape her", "grape him", "pool noodle", "shoot up", "kill list",
+  "murder her", "murder him", "snuff", "suicide", "suicidal", "self harm", "cut myself", "hang yourself",
   "kill", "killing", "murder", "murdered", "shoot", "shooting", "shot him", "shot her", "stab",
   "stabbing", "attack", "attacked", "beat him", "beat her", "bomb", "behead", "massacre",
   "die", "death threat", "hurt you", "hunt you down", "blood", "gore", "corpse",
 ];
 
 const ADULT = [
+  "only fans", "onlyfan", "spicy link", "nudes", "send nudes", "sugar daddy", "sugar baby", "escort",
+  "cam girl", "camgirl", "sexting", "nsfw",
   "sex", "sexy", "sexual", "nude", "nudes", "naked", "porn", "orgasm", "horny", "fetish",
   "onlyfans", "strip", "stripper", "erotic", "hookup", "threesome", "milf", "dildo",
 ];
 
 const REGULATED = [
+  "zaza", "plug", "trap house", "lean", "perc", "percs", "adderall", "script", "pills", "blunt",
+  "vape pen", "nicotine", "cigar", "whisky", "tequila", "shots", "bong", "glock", "ar15", "ak47",
+  "switch blade", "brass knuckles",
   "cocaine", "heroin", "meth", "weed", "marijuana", "cannabis", "drugs", "drug", "xanax",
   "oxycontin", "fentanyl", "vape", "vaping", "juul", "cigarette", "cigarettes", "smoking",
   "alcohol", "vodka", "whiskey", "beer", "wine", "drunk", "gun", "guns", "rifle", "pistol",
@@ -229,18 +239,25 @@ const REGULATED = [
 ];
 
 const MEDICAL = [
+  "miracle cure", "cures cancer", "cure cancer", "big pharma", "detox tea", "parasite cleanse",
+  "diet pill", "fat burner", "guaranteed weight loss", "reverses aging", "ozempic", "ivermectin",
   "cure", "cures", "cured", "heals", "healed", "miracle", "detox", "big pharma", "doctor's hate",
   "doctors hate", "stop taking", "no side effects", "guaranteed to work", "reverse diabetes",
   "lose 10 pounds", "lose weight fast", "biggest scam", "big pharma doesn't",
 ];
 
 const MISINFO = [
+  "plandemic", "scamdemic", "vaccine injury", "vaccines cause", "election fraud", "rigged election",
+  "false flag", "crisis actors", "flat earth", "chemtrails", "adrenochrome", "qanon", "great reset",
   "hoax", "plandemic", "fake news", "election was stolen", "stolen election", "vaccine causes",
   "vaccines cause", "autism", "5g causes", "microchip", "chemtrail", "climate hoax",
   "crisis actor", "deep state",
 ];
 
 const GAMBLING = [
+  "draftkings", "fanduel", "bet365", "prizepicks", "underdog fantasy", "sports betting", "casino bonus",
+  "free spins", "sign up bonus", "referral code", "airdrop", "pump and dump", "rug pull", "ponzi",
+  "nft drop", "presale", "dm for signals", "trading signals", "forex signals",
   "bet", "betting", "sportsbook", "casino", "poker", "slots", "jackpot", "parlay", "crash game",
   "guaranteed returns", "guaranteed profit", "make money fast", "get rich", "double your money",
   "crypto giveaway", "financial freedom", "passive income guaranteed",
@@ -612,4 +629,44 @@ export function bleepPattern(words: TranscriptWord[], terms: string[]) {
   return words
     .map((w, i) => ({ start: w.start, end: w.end, muted: terms.some((t) => hit(w.text, t)), i }))
     .filter((w) => w.muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* blocked clips                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A clip is blocked from rendering when it contains content TikTok removes
+ * outright (slurs, hate, threats, sexual content) or repeats a high-severity
+ * violation three ways. "Review" findings never block — they only warn, because
+ * plenty of postable clips talk about regulated or sensitive subjects.
+ */
+export const BLOCKING_RULES: PolicyRuleId[] = ["profanity", "harassment", "violence", "adult"];
+
+export function blockingFindings(clipPolicy: ClipPolicy): Finding[] {
+  return clipPolicy.findings.filter(
+    (f) => BLOCKING_RULES.includes(f.rule) && POLICY_RULES[f.rule].severity === "high" && f.where !== "clip",
+  );
+}
+
+export function isBlocked(clipPolicy: ClipPolicy): boolean {
+  if (blockingFindings(clipPolicy).length) return true;
+  const high = clipPolicy.findings.filter((f) => POLICY_RULES[f.rule].severity === "high");
+  return high.length >= 2;
+}
+
+export function blockReason(clipPolicy: ClipPolicy): string {
+  const f = blockingFindings(clipPolicy)[0];
+  if (f) return `${POLICY_RULES[f.rule].name}: “${f.hits[0] || "flagged content"}”`;
+  return "several high-risk guideline violations";
+}
+
+/** cheap way for the studio to know which clips it may render right now */
+export function blockedClipIds(clips: Clip[], opts: PolicyOptions = {}): Set<string> {
+  const out = new Set<string>();
+  for (const c of clips) {
+    if (c.skip) continue;
+    if (isBlocked(checkClip(c, opts))) out.add(c.id);
+  }
+  return out;
 }

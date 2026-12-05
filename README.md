@@ -51,28 +51,48 @@ page, the examples page and the studio itself — no media files are downloaded 
 ## Pages
 
 `/` landing · `/studio` clipping studio · `/examples` · `/pricing` · `/podcast-clip-maker` ·
-`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/download` · `/tiktok-community-guidelines-checker` · `/about` ·
-`/opus-clip-alternative` ·
+`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/download` · `/tiktok-community-guidelines-checker` · `/pricing` ·
+`/about` · `/opus-clip-alternative` ·
 `/how-to-turn-long-videos-into-shorts` · `/support` · `/legal/privacy` · `/legal/terms`
 
 ## TikTok checker
 
-Every clip is scored 0–100 for posting risk by a local rule engine
-(`src/lib/tiktok.ts`): profanity and slurs, harassment, threats, sexual content, drugs/alcohol/
-weapons, health and money promises, misinformation topics, gambling, copyright cues (named tracks,
-off-platform promo), AI-label and paid-partnership prompts, plus reach checks (clip length, captions
-off, safe zones off, ALL-CAPS titles, re-uploaded watermarks). Findings quote the rule they come
-from and offer a fix:
+Two layers, both local:
 
-- **Bleep** — the flagged word is muted and replaced with a 1 kHz tone, wired into the preview
-  (`Player.tsx`) and into both export engines (`renderWithCanvas`, `renderWithFFmpeg`).
+1. **Official policy inventory** (`src/lib/tiktok-official.ts`) — the 14 categories of TikTok's
+   Community Guidelines plus the branded-content and AI-label rules, each with its own detectors and
+   a link to the exact policy page.
+2. **Clip engine** (`src/lib/tiktok.ts`) — keywords in the transcript, the post title and the clip
+   settings, copyright cues, ad/AI disclosure prompts, and reach checks.
+
+Every ranked clip is scored 0–100 and mapped to the policy it touches. Findings offer fixes:
+
+- **Bleep** — the flagged word is muted and replaced with a 1 kHz tone, in the preview (`Player.tsx`)
+  and in both export engines (`renderWithCanvas`, `renderWithFFmpeg`).
 - **Cut** — trims the clip before the offending sentence, keeping at least 4 s.
-- **Post kit** — caption with censored body, hashtags and the right disclosure line.
+- **Post kit** — caption with censored body, hashtags and the disclosure line.
 
-Open it from the studio top bar (“TikTok check”), and see the marketing page at
-`/tiktok-community-guidelines-checker` (linked from the nav, footer and landing page). It is a
-heuristic pre-flight, not TikTok's classifier — the UI says so, and links to the current Community
-Guidelines.
+**Blocking.** A clip with slurs, hate, threats, harassment or sexual content — or two high-risk
+violations — is *blocked*: the player locks, the Export buttons disable, the clip card turns red, and
+batch exports skip it with a toast. Nothing that TikTok removes can be rendered.
+
+**Links.** The panel scans a YouTube / TikTok / Vimeo URL through the platform's public oEmbed
+metadata and runs the same rules over the title and author. No video bytes are pulled; the note in
+the panel says so and asks you to attach the file for the full transcript check.
+
+Open it from the studio top bar (“TikTok check”); the marketing page lives at
+`/tiktok-community-guidelines-checker`.
+
+## Speed & stability notes
+
+- The studio computes the verdict once per clip/settings change and shares it (`blockedIds`) with the
+  list, the player, the panel and the export guard — no per-render re-scan.
+- Clips longer than 15 minutes (or files >90 MB) are analysed from sampled audio slices instead of a
+  full PCM decode, so the UI stays responsive on long uploads.
+- Thumbnail grabs are serialised and cancelled on a new project.
+- ffmpeg.wasm loads and warms itself on idle, so the first export does not stall at 0%.
+- Batch exports reuse one entry per clip, cancel stale runs, and package MP4s + `.srt`/`.ass` into a
+  single zip (own STORE-only zip writer, no dependency).
 
 ## Trying it without footage
 
@@ -87,10 +107,13 @@ MP4 export. Switch to the demo episode from the top bar to get the scripted tran
   captions timing and export all work, but the words themselves are not recognised in this build —
   the demo episode and scripted timings produce the full experience. A Whisper model can be dropped
   into `src/lib/pipeline.ts::transcribe` (the desktop `clipforge.py` already does this locally).
+- **TikTok keyword scan.** Word-level checks need the transcript, so with the energy-only pass the
+  checker still catches titles, filenames, music cues, disclosure and reach issues, but it cannot
+  see individual swear words inside a real upload's audio.
 - **Export speed.** Rendering happens on your CPU, so a 45-second 1080p clip takes roughly real
   time. The `ffmpeg.wasm` engine is a one-time ~31 MB download and is slower still.
-- **Plans.** Free/Pro state and limits are enforced locally on your device (clear site data to
-  reset). There is no payment backend in this repository.
+- **No paywall.** There is no paid tier, no checkout and no plan switcher: every feature is
+  available to everyone, and the price page says so.
 - **Legal.** Only clip videos you own or have permission to repurpose.
 
 ## Windows app (.exe)

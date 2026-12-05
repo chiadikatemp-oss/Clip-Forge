@@ -14,15 +14,18 @@ import {
   Download,
   MonitorDown,
   Clock,
+  Ban,
+  FileVideo,
+  Link2,
 } from "lucide-react";
 import { SiteNav } from "@/components/SiteNav";
 import { SiteFooter } from "@/components/SiteFooter";
 import { PageHero, CtaBand } from "@/components/PageParts";
 
 export const metadata: Metadata = {
-  title: "TikTok community guidelines checker — before you post",
+  title: "TikTok community guidelines checker — scans files and links, blocks violations",
   description:
-    "A free, local TikTok pre-flight check for your clips: swearing, harassment, regulated goods, health claims, copyright cues, ad disclosure, AI labels, safe zones and dead-on-arrival clip lengths. Runs in the browser or the Windows app.",
+    "Scan an uploaded video or a YouTube/TikTok link against TikTok's Community Guidelines: swearing, harassment, hate, threats, sexual content, regulated goods, health claims, copyright cues, ad and AI disclosure. Clips that break the rules are blocked from rendering, with one-click bleeping and cutting.",
   alternates: { canonical: "/tiktok-community-guidelines-checker" },
 };
 
@@ -38,6 +41,18 @@ const CHECKS: { icon: any; title: string; body: string; tag: string }[] = [
     title: "One-click bleeping",
     body: "Instead of cutting the best line, mute the flagged words and drop a 1 kHz tone over them — in the preview and in every MP4, SRT, ASS and ffmpeg export.",
     tag: "fix",
+  },
+  {
+    icon: Ban,
+    title: "Violations are blocked, not just flagged",
+    body: "A clip containing slurs, hate, threats or sexual content — or two high-risk violations — cannot be rendered. The player locks, the Export buttons disable, and the reason is shown on the clip card.",
+    tag: "enforced",
+  },
+  {
+    icon: Link2,
+    title: "Scan a link before you upload",
+    body: "Paste a YouTube, TikTok or Vimeo URL: the public oEmbed metadata (title, author) is checked against the same rule engine and mapped to the official policies, so you know what you are about to work with.",
+    tag: "links",
   },
   {
     icon: Scissors,
@@ -79,9 +94,9 @@ const CHECKS: { icon: any; title: string; body: string; tag: string }[] = [
 
 const RULES: [string, string, string][] = [
   ["Swearing", "Allowed but down-ranked", "Bleep it — the moment survives, the reach doesn't tank"],
-  ["Slurs / hate speech", "Removed", "Cut the sentence: no bleep will save the post"],
-  ["Harassment, threats", "Removed", "Rephrase or trim before the line"],
-  ["Sexual content", "18+ or removed", "Exclude it from public clips entirely"],
+  ["Slurs / hate speech", "Removed", "Blocked: cut the sentence, no bleep will save the post"],
+  ["Harassment, threats", "Removed", "Blocked: rephrase or trim before the line"],
+  ["Sexual content", "18+ or removed", "Blocked: exclude it from public clips entirely"],
   ["Dugs, alcohol, weapons", "Limited distribution", "Keep it, expect reduced reach, no promotion"],
   ["Health / money promises", "Labelled or removed", "Add a source, drop the guarantee"],
   ["Third-party music", "Muted or claimed", "Use the Commercial Music library or your own audio"],
@@ -100,7 +115,7 @@ export default function Page() {
               Will TikTok <span className="font-serif-i">take this clip down?</span>
             </>
           }
-          copy="Every ranked clip now gets a community-guidelines check before you export: the words, the title, the music cues, the disclosure you owe, and whether your captions sit under TikTok's own chrome. Fix it in one click, then post."
+          copy="Scan a local upload — or paste a YouTube, TikTok or Vimeo link — against TikTok's Community Guidelines. Each clip is scored, mapped to the official policy behind it, and blocked from rendering when TikTok would remove it. Bleep, cut, then post."
           cta={{ href: "/studio", label: "Check my clips free" }}
           secondary={{ href: "/download", label: "Get the Windows app" }}
         />
@@ -108,9 +123,9 @@ export default function Page() {
         <section className="mx-auto max-w-[1100px] px-5 py-4">
           <div className="grid gap-3 md:grid-cols-3">
             {[
-              { icon: ShieldAlert, k: "0", v: "uploads", d: "The whole check runs on your machine — the transcript never leaves it." },
-              { icon: Music2, k: "16", v: "rule groups", d: "From bare swearing to copyright cues and ad disclosure." },
-              { icon: VolumeX, k: "1", v: "click", d: "Bleep a word, cut a sentence, or generate the post caption." },
+              { icon: ShieldAlert, k: "14", v: "official policies", d: "Every Community Guidelines category, plus branded content and the AI label — mapped, not guessed." },
+              { icon: FileVideo, k: "2", v: "input types", d: "Local uploads are read word by word; links are checked through their public metadata." },
+              { icon: Ban, k: "0", v: "violations rendered", d: "Clips TikTok would remove are blocked from export until you bleep or cut them." },
             ].map((s) => (
               <div key={s.v} className="rounded-2xl border hairline bg-white p-5">
                 <s.icon size={16} className="text-[#4b4ef0]" />
@@ -146,8 +161,10 @@ export default function Page() {
         <section className="mx-auto max-w-[1000px] px-5 pb-8">
           <div className="overflow-hidden rounded-2xl border hairline bg-white">
             <div className="border-b hairline bg-[#fbfaf7] px-4 py-3">
-              <div className="text-[13px] font-bold">What actually gets clips removed</div>
-              <div className="text-[11.5px] text-[#7b7d85]">A plain-language map of the decisions the checker makes.</div>
+              <div className="text-[13px] font-bold">What actually gets clips removed, and what ClipForge does</div>
+              <div className="text-[11.5px] text-[#7b7d85]">
+                Each row is a real Community Guidelines outcome; blocked rows stop the export entirely.
+              </div>
             </div>
             {RULES.map(([what, verdict, fix], i) => (
               <div key={what} className={`grid gap-2 px-4 py-3 text-[12.6px] sm:grid-cols-[0.9fr_1fr_1.4fr] ${i % 2 ? "bg-[#fcfbf8]" : ""}`}>
@@ -161,7 +178,9 @@ export default function Page() {
             ))}
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-[#8a8c94]">
-            Heuristics, not legal advice, and not TikTok's own classifier. Rules vary by market and change regularly —
+            Local detectors mapped to TikTok's published policies: not legal advice, and not TikTok's own classifier.
+            Link scanning can only read public metadata, so attach the file for the full transcript check. Rules vary by
+            market and change regularly —
             always read the current{" "}
             <a
               className="underline decoration-2 underline-offset-2"
@@ -182,8 +201,9 @@ export default function Page() {
               <ol className="space-y-3">
                 {[
                   ["Open the studio and load a video", "Ranked clips appear with a score, title and reason."],
-                  ["Press “TikTok check” in the top bar", "Every clip is scored 0–100 for posting risk, grouped by community, copyright, disclosure and reach."],
-                  ["Fix or bleep", "Bleep all flagged words, cut a sentence, or turn on safe zones and captions."],
+                  ["Press “TikTok check” in the top bar", "Every clip is scored 0–100 and mapped to the official Community Guidelines category it touches. Blocked clips show a red badge."],
+                  ["Fix or bleep", "Bleep all flagged words, cut a sentence, or turn on safe zones and captions. Rendering unlocks the moment the violation is gone."],
+                  ["Scan a link too", "Paste a YouTube, TikTok or Vimeo URL to check the metadata before you commit to the file."],
                   ["Copy the post kit", "Hook + body + hashtags + the disclosure line for the clip you are publishing."],
                 ].map(([t, d], i) => (
                   <li key={t} className="flex gap-3">
@@ -203,8 +223,8 @@ export default function Page() {
                 <MonitorDown size={14} /> Same checker in the .exe
               </div>
               <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#5c5e66]">
-                The Windows build ships the identical rule engine, and bleeped exports are written straight to
-                Downloads/ClipForge.
+                The Windows build ships the identical rule engine, blocks the same clips, and writes bleeped exports
+                straight to Downloads/ClipForge.
               </p>
               <Link href="/download" className="btn btn-primary btn-sm mt-3 w-full justify-center">
                 <Download size={13} /> Download the app

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { paintDemoFrame } from "@/lib/demo";
-import { ChevronDown, Plus, Search, Sparkles, Wand2, X, Ghost } from "lucide-react";
+import { ChevronDown, Plus, Search, ShieldAlert, Sparkles, Wand2, X, Ghost } from "lucide-react";
 import type { Clip, TranscriptWord } from "@/lib/types";
 import { fmtTime } from "@/lib/format";
 
@@ -20,6 +20,9 @@ type Props = {
   /** frame grabber for real footage; the demo paints its own thumbnails */
   thumbFor?: (clip: Clip) => string | null;
   demo?: boolean;
+  /** clips TikTok removes — shown, but they cannot be selected or rendered */
+  blocked?: Set<string>;
+  blockedReason?: Record<string, string>;
 };
 
 
@@ -57,6 +60,8 @@ export function ClipList({
   scoring,
   thumbFor,
   demo,
+  blocked,
+  blockedReason,
 }: Props) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"score" | "time">("score");
@@ -197,14 +202,18 @@ export function ClipList({
           void DEMO_SCORE_HINTS;
           const active = c.id === selectedId;
           const tone = scoreTone(c.score);
+          const isBlocked = !!blocked?.has(c.id);
           return (
             <button
               key={c.id}
               onClick={() => onSelect(c.id)}
+              title={isBlocked ? `Blocked: ${blockedReason?.[c.id] || "TikTok guideline violation"}` : undefined}
               className={`group relative w-full overflow-hidden rounded-xl border p-2.5 text-left transition ${
-                active
-                  ? "border-[#c9f24d]/60 bg-[#c9f24d]/10"
-                  : "border-white/8 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]"
+                isBlocked
+                  ? "border-[#ff6a4d]/35 bg-[#ff6a4d]/8 hover:border-[#ff6a4d]/55"
+                  : active
+                    ? "border-[#c9f24d]/60 bg-[#c9f24d]/10"
+                    : "border-white/8 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]"
               }`}
             >
               <div className="flex items-center gap-2">
@@ -243,9 +252,15 @@ export function ClipList({
                 </span>
               </div>
               <p className="mt-1.5 line-clamp-2 text-[11px] leading-snug text-white/55">“{c.text.slice(0, 130)}…”</p>
-              <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#c9f24d]/80">
-                <Sparkles size={9} /> {c.reason}
-              </div>
+              {isBlocked ? (
+                <div className="mt-1.5 flex items-center gap-1 text-[10px] font-medium text-[#ff8b74]">
+                  <ShieldAlert size={9} /> Blocked · {blockedReason?.[c.id] || "guideline violation"}
+                </div>
+              ) : (
+                <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#c9f24d]/80">
+                  <Sparkles size={9} /> {c.reason}
+                </div>
+              )}
             </button>
           );
         })}

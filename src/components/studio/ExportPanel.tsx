@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   Check,
   Download,
   FileCode2,
@@ -12,7 +11,6 @@ import {
   Loader2,
   Lock,
   MessageSquare,
-  Sparkles,
   Zap,
   X,
 } from "lucide-react";
@@ -40,15 +38,11 @@ export function ExportPanel({
   jobs,
   onClose,
   onRetry,
-  pro,
-  onUpgrade,
   native,
 }: {
   jobs: ExportJob[];
   onClose: () => void;
   onRetry: (j: ExportJob) => void;
-  pro: boolean;
-  onUpgrade: () => void;
   native?: { version: string; exportsDir: string } | null;
 }) {
   const active = jobs.filter((j) => j.status === "rendering" || j.status === "queued");
@@ -167,20 +161,6 @@ export function ExportPanel({
           )}
         </div>
 
-        {!pro && (
-          <div className="mt-4 rounded-xl border border-[#4b4ef0]/30 bg-gradient-to-br from-[#4b4ef0]/20 to-transparent p-3">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold">
-              <Sparkles size={13} className="text-[#c9f24d]" /> Pro removes every limit
-            </div>
-            <p className="mt-1 text-[10.5px] leading-relaxed text-white/50">
-              50 hours of video a month, 4-hour files, batch export of all 15 clips, 4K output and Premiere XML with
-              linked media.
-            </p>
-            <button onClick={onUpgrade} className="btn btn-lime btn-sm mt-2 w-full">
-              Upgrade to Pro — $9.90 <ArrowRight size={12} />
-            </button>
-          </div>
-        )}
       </div>
 
       <div className="border-t border-white/8 p-3">
@@ -229,7 +209,7 @@ export function ExportButton({
         onClick={onExport}
         disabled={busy || !count}
         className="btn btn-lime btn-sm"
-        title={pro ? "Export all clips" : "Free plan exports one clip at a time"}
+        title="Export every clip in one batch"
       >
         {busy ? <Loader2 size={13} className="animate-spin" /> : <Film size={13} />}
         Export {count > 1 ? `(${count})` : ""}
