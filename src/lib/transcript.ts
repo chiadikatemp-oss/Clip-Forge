@@ -217,6 +217,33 @@ export function scoreClips(ss: Sentence[], opts: ScoreOpts = {}): Clip[] {
     if (!bad) picked.push(c);
     if (picked.length >= 15) break;
   }
+
+  // two clips with a near-identical headline look like a bug — pick another line,
+  // then fall back to a moment name
+  const used = new Set<string>();
+  const similar = (a: string, b: string) => {
+    const w = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]/g, "").split(/\s+/).filter(Boolean);
+    const A = new Set(w(a));
+    const B = new Set(w(b));
+    if (!A.size || !B.size) return false;
+    let shared = 0;
+    A.forEach((x) => B.has(x) && shared++);
+    return shared / Math.min(A.size, B.size) > 0.6;
+  };
+  for (const c of picked) {
+    let t = c.title;
+    if ([...used].some((u) => similar(u, t))) {
+      const alt = c.text
+        .split(/(?<=[.?!])\s+/)
+        .map((x) => x.replace(LEAD_FILLER, "").trim())
+        .filter((x) => x.split(" ").length >= 4)
+        .map((x) => x.replace(/[.?!,;:]+$/g, "").split(/\s+/).slice(0, 10).join(" "))
+        .find((x) => ![...used].some((u) => similar(u, x)) && !similar(x, t));
+      t = alt || momentTitle(c.start + 11, c.end, false, false);
+      c.title = t.charAt(0).toUpperCase() + t.slice(1);
+    }
+    used.add(t.toLowerCase());
+  }
   return picked;
 }
 
@@ -297,8 +324,8 @@ function titleFor(text: string, first: string, brief: string) {
   let chosen = clauses[0] || best;
   if (clauses.length > 1 && chosen.split(" ").length < 4) chosen = `${chosen}, ${clauses[1]}`;
 
-  let words = trimTail(chosen.replace(/[.?!,;:]+$/g, "").split(/\s+/).slice(0, 8));
-  if (words.length < 3) words = trimTail(best.replace(/[.?!,;:]+$/g, "").split(/\s+/).slice(0, 8));
+  let words = trimTail(chosen.replace(/[.?!,;:]+$/g, "").split(/\s+/).slice(0, 10));
+  if (words.length < 3) words = trimTail(best.replace(/[.?!,;:]+$/g, "").split(/\s+/).slice(0, 10));
   let t = words.join(" ").trim();
   if (brief && /funny|laugh/i.test(brief)) t = `“${t}”`;
   if (!t) t = "The moment it clicks";

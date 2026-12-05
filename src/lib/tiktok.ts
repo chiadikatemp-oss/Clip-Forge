@@ -584,7 +584,7 @@ export function buildPostKit(clip: Clip, findings: Finding[] = []) {
   const noWords = !clip.text || clip.text.replace(/[^a-zA-Z]/g, "").length < 3;
   // keywords pulled from the clip itself beat a fixed hashtag list
   const stop = new Set(
-    "the a an and or but so of to in on for with at by from as is are was were be been it its this that i you we they he she my your our their do does did have has had not no if then than just really very about what how why when who which while".split(
+    "the a an and or but so of to in on for with at by from as is are was were be been it its this that i you we they he she my your our their do does did have has had not no if then than just really very about what how why when who which while right yeah okay know think thing things going gonna actually literally basically maybe somebody anyone everyone something nothing here there where because would could should".split(
       " ",
     ),
   );
@@ -594,7 +594,7 @@ export function buildPostKit(clip: Clip, findings: Finding[] = []) {
         .toLowerCase()
         .replace(/[^a-z0-9\s]/g, " ")
         .split(/\s+/)
-        .filter((w) => w.length > 3 && !stop.has(w)),
+        .filter((w) => w.length > 3 && !stop.has(w) && !/\d/.test(w)),
     ),
   ).slice(0, 3);
   const hashtags = [
@@ -613,7 +613,10 @@ export function buildPostKit(clip: Clip, findings: Finding[] = []) {
       const re = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
       return acc.replace(re, (m) => m[0] + "*".repeat(Math.max(2, m.length - 1)));
     }, t);
-  const hook = censor((clip.hook || clip.title).replace(/[.?!]+$/, ""));
+  const rawHook = (clip.hook || "").trim();
+  // a one-word "hook" ("Zero.") is not a caption opener — the clip title is
+  const hookSource = rawHook.split(/\s+/).filter(Boolean).length >= 3 ? rawHook : clip.title;
+  const hook = censor(hookSource.replace(/[.?!]+$/, ""));
   const body = noWords
     ? `The best ${Math.round(clip.end - clip.start)} seconds of the whole recording — captioned and vertical.`
     : censor(clip.text.slice(0, 150)).replace(/\s+\S*$/, "…");

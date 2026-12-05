@@ -503,6 +503,25 @@ export default function StudioPage() {
       if (out.engine === "estimate" && !out.transcript.some((w) => /[a-zA-Z]/.test(w.text))) {
         notify("No speech detected in this file — clips are cut on audio energy");
       }
+      if (!out.clips.length) {
+        // no sentences (silence, music, very short file): hand back the whole take
+        const dur = out.duration || next.duration || 30;
+        const fallback: Clip = {
+          id: "c-full",
+          start: 0,
+          end: Math.min(dur, Math.max(6, settings.clipLength)),
+          score: 55,
+          title: "The full take",
+          reason: "Not enough speech for automatic ranking — the whole recording, ready to trim",
+          text: "—",
+          words: out.transcript.filter((w) => w.end <= Math.min(dur, Math.max(6, settings.clipLength))),
+          hook: "Full recording",
+          speakers: ["Speaker 1"],
+        };
+        setClips([fallback]);
+        setSelectedId(fallback.id);
+        notify("No speech to rank — added the full take so you can still trim and export");
+      }
       if (briefText) setBrief(briefText);
       grabThumbs(out.clips, v);
     } catch (e: any) {
