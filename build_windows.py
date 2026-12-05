@@ -17,5 +17,8 @@ subprocess.check_call([PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--one
                        "--console", "--name", "ClipForge",
                        "--collect-binaries", "ctranslate2",
                        "--collect-binaries", "imageio_ffmpeg",
+                       "--collect-data", "cv2",
+                       "--collect-all", "faster_whisper",
+                       "--collect-all", "yt_dlp",
                        "clipforge.py"])
 print("\nBuilt: " + os.path.abspath(os.path.join("dist", "ClipForge.exe")))

@@ -33,12 +33,25 @@ WAY 2 - no Windows / no installs (free GitHub build robot)
   4. Unzip that download = ClipForge.exe
 
 RUNNING CLIPFORGE
-  - Double-click it: a window opens. Pick your video,
-    choose settings, press "Start clipping".
+  - Double-click it: a window opens. Pick your video OR
+    paste a public TikTok/YouTube/Instagram/Facebook/X/
+    Twitch/Vimeo video link, choose settings, then press
+    "Check guidelines & clip".
+  - Before clipping, the app checks the link, title,
+    description, subtitles, and the FULL audio transcript
+    against TikTok Community Guidelines rules.
+  - If a violation is found (or the content cannot be
+    checked), clipping is blocked, no clips are created,
+    and a bright red/yellow warning explains why.
   - The first run downloads a free speech-recognition
-    model (~75-145 MB), once. After that it works offline.
-  - Finished clips land in a folder next to your video,
-    already vertical 9:16 with captions burned in.
+    model (~75-145 MB), once. After that it runs locally.
+  - Finished clips land in a folder next to your video
+    (or in the "clips" folder when using a link), already
+    vertical 9:16 with captions burned in.
+  - This is a local safety screen, not TikTok's official
+    decision. It does not inspect visual frames or text
+    shown only on screen, so review the video yourself
+    before posting.
 
 STUCK? Reply to the assistant who gave you this zip and
 describe exactly what you see on screen.
