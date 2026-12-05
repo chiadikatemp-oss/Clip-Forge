@@ -581,11 +581,28 @@ export function checkAll(clips: Clip[], opts: PolicyOptions = {}, source?: { nam
 
 /** Post copy TikTok-ready: hook, clean body, hashtags, disclosure line. */
 export function buildPostKit(clip: Clip, findings: Finding[] = []) {
+  const noWords = !clip.text || clip.text.replace(/[^a-zA-Z]/g, "").length < 3;
+  // keywords pulled from the clip itself beat a fixed hashtag list
+  const stop = new Set(
+    "the a an and or but so of to in on for with at by from as is are was were be been it its this that i you we they he she my your our their do does did have has had not no if then than just really very about what how why when who which while".split(
+      " ",
+    ),
+  );
+  const keywords = Array.from(
+    new Set(
+      (clip.text || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length > 3 && !stop.has(w)),
+    ),
+  ).slice(0, 3);
   const hashtags = [
     "#fyp",
     "#tiktok",
     clip.speakers?.length > 1 ? "#podcast" : "#creator",
     "#shorts",
+    ...keywords.map((k) => `#${k}`),
   ];
   if (findings.some((f) => f.rule === "aiLabel")) hashtags.push("#ai");
   if (findings.some((f) => f.rule === "adDisclosure")) hashtags.push("#ad");
@@ -597,7 +614,9 @@ export function buildPostKit(clip: Clip, findings: Finding[] = []) {
       return acc.replace(re, (m) => m[0] + "*".repeat(Math.max(2, m.length - 1)));
     }, t);
   const hook = censor((clip.hook || clip.title).replace(/[.?!]+$/, ""));
-  const body = censor(clip.text.slice(0, 150)).replace(/\s+\S*$/, "…");
+  const body = noWords
+    ? `The best ${Math.round(clip.end - clip.start)} seconds of the whole recording — captioned and vertical.`
+    : censor(clip.text.slice(0, 150)).replace(/\s+\S*$/, "…");
   return {
     title: clip.title.slice(0, 100),
     caption: `${hook}\n\n${body}\n\n${hashtags.join(" ")}`,

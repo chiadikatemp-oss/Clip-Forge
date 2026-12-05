@@ -163,7 +163,10 @@ Style: Box,${meta.font},${fontSize},${assColor(
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
 
-  const inClip = words.filter((w) => w.start >= start - 0.08 && w.start <= end + 0.2);
+  // a transcript without words (energy fallback) would render "—" into the MP4
+  const real = words.filter((w) => w.text.replace(/[^a-zA-Z0-9]/g, "").length > 0);
+  if (!real.length) return header + "\n";
+  const inClip = real.filter((w) => w.start >= start - 0.08 && w.start <= end + 0.2);
   const lines: string[] = [];
   const chunks: { start: number; end: number; words: typeof inClip }[] = [];
   let cur: typeof inClip = [];

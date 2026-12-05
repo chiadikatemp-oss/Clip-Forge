@@ -148,8 +148,10 @@ function wavToBuffer(blob: Blob): Promise<AudioBuffer> {
 
 export type TranscribeResult = {
   words: TranscriptWord[];
-  engine: "demo" | "estimate";
+  engine: "demo" | "whisper" | "estimate";
   language: string;
+  /** full recognised text, when a real model ran */
+  text?: string;
 };
 
 /**
@@ -160,7 +162,7 @@ export type TranscribeResult = {
  */
 export async function transcribe(
   audio: DecodedAudio,
-  opts: { demo: boolean; language?: string; onProgress?: Progress },
+  opts: { demo: boolean; language?: string; onProgress?: Progress; skipModel?: boolean },
 ): Promise<TranscribeResult> {
   const { onProgress } = opts;
   if (opts.demo) {
@@ -175,6 +177,28 @@ export async function transcribe(
       engine: "demo",
       language: "en",
     };
+  }
+
+  // real words first: whisper-tiny runs locally from the bundled model
+  try {
+    if (opts.skipModel) throw new Error("skipped");
+    const { transcribeBuffer, speechAvailable } = await import("./speech");
+    if (speechAvailable()) {
+      onProgress?.({ stage: "transcribe", pct: 20, note: "Recognising speech on this device…" });
+      const res = await transcribeBuffer(audio.buffer, {
+        language: opts.language,
+        onProgress: (p) => onProgress?.({ stage: "transcribe", pct: 20 + Math.round(p.pct * 0.6), note: p.note }),
+      });
+      if (res.words.length >= 4) {
+        const words = wordsFromPlain(
+          res.words.map((w) => ({ start: w.start, end: w.end, text: w.text, speaker: "Speaker 1" })),
+        );
+        onProgress?.({ stage: "transcribe", pct: 84, note: `${words.length} words recognised locally` });
+        return { words, engine: "whisper", language: res.language || opts.language || "en", text: res.text };
+      }
+    }
+  } catch {
+    // no wasm / no threads: keep going with the energy pass
   }
 
   onProgress?.({ stage: "transcribe", pct: 45, note: "Reading speech energy and silence…" });
@@ -263,6 +287,8 @@ export async function analyseFile(opts: {
   const height = vid.videoHeight;
   if (document.fonts) await document.fonts.ready;
 
+  // very long files: keep the fast path (no multi-minute model run, no GBs of PCM)
+  const tooBigForModel = file.size > 400 * 1024 * 1024 || duration > 2400;
   onProgress?.({ stage: "audio", pct: 12, note: "Extracting the audio track (video stays put)…" });
   let decoded: DecodedAudio;
   try {
@@ -278,7 +304,15 @@ export async function analyseFile(opts: {
     demo: false,
     language: opts.language,
     onProgress,
+    skipModel: tooBigForModel,
   });
+  if (tooBigForModel) {
+    onProgress?.({
+      stage: "transcribe",
+      pct: 80,
+      note: "Large source: using the energy transcript — words are skipped to stay fast",
+    });
+  }
 
   onProgress?.({ stage: "score", pct: 84, note: "Scoring every moment for hook, payoff and energy…" });
   await tick(150);
@@ -288,7 +322,7 @@ export async function analyseFile(opts: {
   const clips = scoreClips(pool, {
     targetLen: opts.clipLength ?? 30,
     minLen: Math.min(15, Math.max(4, (opts.clipLength ?? 30) * 0.5)),
-    maxLen: opts.clipLength ?? 45,
+    maxLen: Math.max(12, Math.round((opts.clipLength ?? 45) * 1.35)),
     brief: opts.brief,
   });
 
@@ -347,7 +381,7 @@ export async function analyseDemo(opts: {
   const clips = scoreClips(pool, {
     targetLen: opts.clipLength ?? 30,
     minLen: Math.min(15, Math.max(4, (opts.clipLength ?? 30) * 0.5)),
-    maxLen: opts.clipLength ?? 45,
+    maxLen: Math.max(12, Math.round((opts.clipLength ?? 45) * 1.35)),
     brief: opts.brief,
     energyAt: (t) => decoded.energy[Math.floor(t / 0.05)] ?? 0,
   });

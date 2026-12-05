@@ -37,7 +37,7 @@ import { Timeline } from "@/components/studio/Timeline";
 import { ExportPanel, type ExportJob } from "@/components/studio/ExportPanel";
 import { PolicyPanel } from "@/components/studio/PolicyPanel";
 import { derivePolicy, evaluate, scanLink, type LinkScan, type Verdict } from "@/lib/tiktok-official";
-import { POLICY_RULES } from "@/lib/tiktok";
+import { POLICY_RULES, buildPostKit } from "@/lib/tiktok";
 import { useAnalysis } from "@/lib/useAnalysis";
 import { useStudio, DEFAULT_SETTINGS, type StudioSettings } from "@/lib/store";
 import { takePending } from "@/lib/pending";
@@ -961,10 +961,11 @@ export default function StudioPage() {
 
   function copyCaption() {
     if (!selected) return;
-    const tags = "#shorts #reels #podcast #startup";
-    const text = `${(selected.hook || selected.title).replace(/[.?!]+$/, "")}\n\n${selected.text.slice(0, 180)}…\n\n${tags}`;
+    const cp = verdict.report.clips.find((c) => c.clip.id === selected.id);
+    const kit = buildPostKit(selected, cp?.findings || []);
+    const text = `${kit.caption}${kit.disclosure ? `\n\n${kit.disclosure}` : ""}`;
     navigator.clipboard?.writeText(text).then(
-      () => notify("Post caption copied"),
+      () => notify("Post caption copied — title, body and hashtags"),
       () => notify("Couldn't access the clipboard"),
     );
   }
@@ -1097,7 +1098,8 @@ export default function StudioPage() {
           </div>
           <div className="truncate text-[10px] text-white/35">
             {fmtDuration(srcInfo.duration)} · {srcInfo.width}×{srcInfo.height} · {words.length} words
-            {engine === "estimate" && " · energy-based transcript"}
+            {engine === "whisper" && " · transcribed on device"}
+            {engine === "estimate" && " · no words (energy transcript) — titles & captions still generated"}
           </div>
         </div>
         <div className="flex items-center gap-1.5">

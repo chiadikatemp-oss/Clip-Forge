@@ -83,6 +83,19 @@ the panel says so and asks you to attach the file for the full transcript check.
 Open it from the studio top bar (“TikTok check”); the marketing page lives at
 `/tiktok-community-guidelines-checker`.
 
+## How clip titles and captions get their words
+
+1. `pipeline.ts::transcribe` runs the bundled Whisper tiny model over the 16 kHz mono PCM in 30 s
+   windows with a 2 s overlap (`speech.ts`), producing word-level timings.
+2. `sentences()` + `scoreClips()` build clips from those words and derive a title, a hook line and a
+   reason. If a source has no recognised speech, titles fall back to a deterministic set of moment
+   names ("The moment it clicks", "The part everyone replays") and the hook becomes a timecode, so a
+   clip is never called “— — —”.
+3. "Post caption" copies hook + body + hashtags + the right disclosure line (`buildPostKit`), with
+   the body swapped for a real sentence when no words exist.
+4. Captions refuse to burn placeholders: with no recognised words the MP4 ships without burned text
+   and the `.srt` says so, rather than printing dashes over the video.
+
 ## Speed & stability notes
 
 - The studio computes the verdict once per clip/settings change and shares it (`blockedIds`) with the
@@ -103,10 +116,11 @@ MP4 export. Switch to the demo episode from the top bar to get the scripted tran
 
 ## Honest limits
 
-- **Speech recognition.** Real files get an audio-energy transcript pass so scoring, cutting,
-  captions timing and export all work, but the words themselves are not recognised in this build —
-  the demo episode and scripted timings produce the full experience. A Whisper model can be dropped
-  into `src/lib/pipeline.ts::transcribe` (the desktop `clipforge.py` already does this locally).
+- **Speech recognition.** Uploads are transcribed **on the device** with Whisper tiny
+  (quantised ONNX, bundled under `public/models`, onnxruntime-web under `public/ort`): real words,
+  real word timings, no network. Sources over 40 minutes or 400 MB skip the model to stay fast and
+  fall back to an energy transcript — titles, captions and the TikTok check still work, but literal
+  words are not available for those.
 - **TikTok keyword scan.** Word-level checks need the transcript, so with the energy-only pass the
   checker still catches titles, filenames, music cues, disclosure and reach issues, but it cannot
   see individual swear words inside a real upload's audio.

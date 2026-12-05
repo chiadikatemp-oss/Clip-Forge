@@ -2,7 +2,7 @@
   "name": "clipforge",
   "version": "1.0.0",
   "private": true,
-  "description": "ClipForge \u2014 free AI clipping that runs on your own machine. Turn long videos into vertical, captioned shorts.",
+  "description": "ClipForge — free AI clipping that runs on your own machine. Turn long videos into vertical, captioned shorts.",
   "scripts": {
     "dev": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
@@ -19,6 +19,7 @@
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
+    "@huggingface/transformers": "^4.3.2",
     "lucide-react": "^0.469.0",
     "next": "15.5.29",
     "react": "19.1.10",
@@ -29,12 +30,12 @@
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "tailwindcss": "^4.1.0",
-    "typescript": "^5.7.0",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
     "electron": "^38.0.0",
     "electron-builder": "^26.0.12",
-    "cross-env": "^7.0.3",
-    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.0",
     "wait-on": "^8.0.2"
   },
   "main": "electron/main.js",
@@ -46,7 +47,7 @@
   "build": {
     "appId": "app.clipforge.desktop",
     "productName": "ClipForge",
-    "copyright": "Copyright \u00a9 2026 ClipForge",
+    "copyright": "Copyright © 2026 ClipForge",
     "directories": {
       "output": "release",
       "buildResources": "assets"

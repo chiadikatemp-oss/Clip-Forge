@@ -33,6 +33,12 @@ export type Sentence = {
 
 const FILLER_RE = /^(um|uh|erm|hmm|like,?|so,?|okay,?|right,?|you know,?|i mean,?)$/i;
 
+/** true when a transcript has no real words (the energy-only fallback uses "—") */
+export function isPlaceholder(text: string) {
+  const letters = text.replace(/[^a-zA-Z]/g, "");
+  return letters.length < 3;
+}
+
 export function wordsFromPlain(words: { start: number; end: number; text: string; speaker?: string }[]): TranscriptWord[] {
   return words
     .map((w) => ({
@@ -140,6 +146,9 @@ export function scoreClips(ss: Sentence[], opts: ScoreOpts = {}): Clip[] {
         .slice(i, j + 1)
         .map((s) => s.text)
         .join(" ");
+      if (isPlaceholder(text)) {
+        // no recognised words (energy fallback): score on length, energy and pacing only
+      }
       const content = text.split(/\s+/).filter((w) => !STOP.has(w.toLowerCase().replace(/[^\w$%]/g, "")));
       const nWords = Math.max(1, words.length);
 
@@ -169,7 +178,7 @@ export function scoreClips(ss: Sentence[], opts: ScoreOpts = {}): Clip[] {
         startBonus +
         questions * 4 +
         (payoff ? 6 : 0) +
-        Math.min(18, density * 5) +
+        Math.min(18, density * 5) * (isPlaceholder(text) ? 0.2 : 1) +
         lenFit * 16 +
         energy * 12 +
         Math.min(12, numberHits * 2) +
@@ -184,11 +193,15 @@ export function scoreClips(ss: Sentence[], opts: ScoreOpts = {}): Clip[] {
         start: +start.toFixed(2),
         end: +end.toFixed(2),
         score,
-        title: titleFor(text, ss[i].text, brief),
+        title: isPlaceholder(text)
+          ? momentTitle(start, end, hookHits > 0, !!payoff)
+          : titleFor(text, ss[i].text, brief),
         reason: reasonFor({ hookHits, numberHits, questions, payoff, len, energy, briefHits: briefB > 8 }),
         text,
         words,
-        hook: ss[i].text.split(" ").slice(0, 8).join(" "),
+        hook: isPlaceholder(ss[i].text)
+          ? `Starting at ${Math.floor(start / 60)}:${String(Math.floor(start % 60)).padStart(2, "0")}`
+          : ss[i].text.split(" ").slice(0, 8).join(" "),
         speakers: [...new Set(words.map((w) => w.speaker))],
       });
     }
@@ -235,6 +248,29 @@ function trimTail(words: string[]) {
   let w = [...words];
   while (w.length > 2 && TAIL_STOP.has(w[w.length - 1].toLowerCase().replace(/[^a-z']/g, ""))) w.pop();
   return w;
+}
+
+/** Titles are built from words when we have them, from the moment when we do not. */
+const MOMENT_TITLES = [
+  "The moment it clicks",
+  "The part everyone replays",
+  "This is the one",
+  "Watch till the end",
+  "It gets good here",
+  "The bit that landed",
+  "The turning point",
+  "Say it louder",
+  "That changed everything",
+  "Nobody expected that",
+  "The honest answer",
+  "Straight to the point",
+];
+
+function momentTitle(start: number, end: number, hook: boolean, payoff: boolean) {
+  const idx = Math.abs(Math.round(start * 7 + (end - start) * 3)) % MOMENT_TITLES.length;
+  if (hook && payoff) return MOMENT_TITLES[idx];
+  if (hook) return MOMENT_TITLES[(idx + 3) % MOMENT_TITLES.length];
+  return MOMENT_TITLES[(idx + 7) % MOMENT_TITLES.length];
 }
 
 function titleFor(text: string, first: string, brief: string) {
@@ -305,6 +341,12 @@ export function trimRegions(words: TranscriptWord[], a: number, b: number) {
 
 export function toSrt(words: TranscriptWord[], offset: number) {
   const lines: string[] = [];
+  if (words.length && isPlaceholder(words.map((w) => w.text).join(" "))) {
+    // no speech model ran: ship one honest cue rather than a wall of dashes
+    const a = Math.max(0, words[0].start - offset);
+    const b = Math.max(a + 1, words[words.length - 1].end - offset);
+    return `1\n${srtTimeLocal(a)} --> ${srtTimeLocal(b)}\n[no speech recognised in this clip]\n`;
+  }
   let i = 0;
   let idx = 1;
   while (i < words.length) {
