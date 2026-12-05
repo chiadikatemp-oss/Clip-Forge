@@ -396,18 +396,17 @@ export async function renderWithFFmpeg(opts: {
 
   // audio graph: source -> [concat] -> loudness -> bleep gate -> tone mix
   const chain: string[] = [];
-  let base = segs.length > 1 ? "[acat]" : "[0:a]";
+  const base = segs.length > 1 ? "[acat]" : "[0:a]";
   if (opts.loudAudio) {
     const out = bleeps.length ? "[aloud]" : "[aout]";
-    chain.push(`[acat]loudnorm=I=-14:TP=-1.5:LRA=11${out}`);
+    chain.push(`${base}loudnorm=I=-14:TP=-1.5:LRA=11${out}`);
   } else if (bleeps.length) {
     chain.push(`${base}anull[aloud]`);
   }
   let audioMap = bleeps.length ? "[aout2]" : opts.loudAudio ? "[aout]" : segs.length > 1 ? "[acat]" : "0:a?";
 
   if (bleeps.length) {
-    const pre = opts.loudAudio ? "[aloud]" : "[aloud]";
-    let prev = pre;
+    let prev = "[aloud]";
     bleeps.forEach((b, i) => {
       const tag = `[ag${i}]`;
       chain.push(
@@ -460,7 +459,10 @@ export async function renderWithFFmpeg(opts: {
     const plainArgs = args
       .slice(0, args.indexOf("-filter_complex") + 1)
       .concat([
-        filter + (opts.loudAudio ? ";[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]" : ""),
+        filter +
+          (opts.loudAudio
+            ? `;${segs.length > 1 ? "[acat]" : "[0:a]"}loudnorm=I=-14:TP=-1.5:LRA=11[aout]`
+            : ""),
         "-map",
         "[vout]",
         "-map",

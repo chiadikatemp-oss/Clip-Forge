@@ -164,6 +164,32 @@ export default function DownloadPage() {
           </div>
         </section>
 
+        {/* tiktok checker callout */}
+        <section className="mx-auto max-w-[1100px] px-5 pb-8">
+          <Link
+            href="/tiktok-community-guidelines-checker"
+            className="group flex flex-col items-start justify-between gap-3 rounded-2xl border-2 border-[#fe2c55]/25 bg-white px-5 py-4 transition hover:-translate-y-0.5 hover:shadow-[0_24px_60px_-40px_rgba(14,15,19,.45)] sm:flex-row sm:items-center"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#fe2c55] text-white">
+                <ShieldAlert size={18} />
+              </span>
+              <div>
+                <div className="text-[14px] font-bold tracking-tight">
+                  Built in: TikTok community-guidelines checker
+                </div>
+                <div className="mt-0.5 text-[12.5px] leading-relaxed text-[#6d6f78]">
+                  Every clip scored for posting risk, swearing bleeped with one click, safe zones drawn over the
+                  real TikTok chrome, and a ready-to-paste caption.
+                </div>
+              </div>
+            </div>
+            <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#0e0f13] px-3.5 py-2 text-[12px] font-semibold text-white">
+              See how it works <ArrowRight size={13} />
+            </span>
+          </Link>
+        </section>
+
         {/* install steps */}
         <section className="mx-auto max-w-[1100px] px-5 pb-8">
           <div className="rounded-2xl border hairline bg-white p-6">
