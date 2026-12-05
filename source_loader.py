@@ -36,6 +36,50 @@ def _clean_subtitle_text(raw: str) -> str:
     return " ".join(lines)
 
 
+def parse_subtitle_timing(raw: str) -> list[dict]:
+    """Parse SRT/WebVTT cues into word-timed segments for offline fallback."""
+    timestamp = re.compile(
+        r"(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})")
+    segments = []
+    current_start = None
+    current_end = None
+    text_lines = []
+
+    def flush():
+        nonlocal current_start, current_end, text_lines
+        if current_start is None or current_end is None or current_end <= current_start:
+            current_start = current_end = None
+            text_lines = []
+            return
+        text = _clean_subtitle_text(" ".join(text_lines)).strip()
+        tokens = text.split()
+        if tokens:
+            step = (current_end - current_start) / len(tokens)
+            words = [{"start": round(current_start + index * step, 3),
+                      "end": round(current_start + (index + 1) * step, 3),
+                      "text": token, "hidden": False}
+                     for index, token in enumerate(tokens)]
+            segments.append({"start": current_start, "end": current_end, "text": text, "words": words})
+        current_start = current_end = None
+        text_lines = []
+
+    for line in raw.replace("\r", "").splitlines():
+        match = timestamp.search(line)
+        if match:
+            flush()
+            values = [int(value or 0) for value in match.groups()]
+            current_start = values[0] * 3600 + values[1] * 60 + values[2] + values[3] / 1000
+            current_end = values[4] * 3600 + values[5] * 60 + values[6] + values[7] / 1000
+            continue
+        if current_start is not None:
+            if not line.strip():
+                flush()
+            else:
+                text_lines.append(line)
+    flush()
+    return segments[:20000]
+
+
 def _find_subtitle(video_path: str) -> str:
     stem, _ = os.path.splitext(video_path)
     tracks = []
@@ -123,6 +167,7 @@ def _download_video_link(url: str, directory: str, ffmpeg: str | None, logf=prin
         )
 
     subtitles = []
+    subtitle_segments = []
     for items in (info.get("requested_subtitles") or {}).values():
         if isinstance(items, dict):
             items = [items]
@@ -132,7 +177,9 @@ def _download_video_link(url: str, directory: str, ffmpeg: str | None, logf=prin
                 continue
             try:
                 with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                    subtitles.append(_clean_subtitle_text(handle.read()))
+                    raw = handle.read(5_000_001)
+                subtitles.append(_clean_subtitle_text(raw))
+                subtitle_segments.extend(parse_subtitle_timing(raw))
             except OSError:
                 continue
 
@@ -146,9 +193,15 @@ def _download_video_link(url: str, directory: str, ffmpeg: str | None, logf=prin
         "webpage_url": info.get("webpage_url") or "",
         "duration": info.get("duration"),
         "subtitle": " ".join(part for part in subtitles if part),
+        "subtitle_segments": subtitle_segments[:20000],
         "filename": os.path.basename(video_path),
     }
     return os.path.abspath(video_path), metadata
+
+
+# Public name used by the web workspace; kept separate from the context manager
+# because web projects retain their downloaded source for later editing.
+download_video_link = _download_video_link
 
 
 @contextmanager

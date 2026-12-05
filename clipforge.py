@@ -7,7 +7,7 @@ Everything runs locally: faster-whisper (open-source Whisper) for transcription,
 ffmpeg for cutting/reframing/burning captions. No API keys, no subscriptions.
 First run downloads a free Whisper model (~75 MB for "base") from Hugging Face.
 
-Usage (GUI):        python clipforge.py
+Usage (workspace):  python clipforge.py
 Usage (CLI):        python clipforge.py --input video.mp4 --output clips --model base --clips 3
 Usage (CLI link):   python clipforge.py --input "https://vm.tiktok.com/ZM12345/" --output clips
 
@@ -107,13 +107,15 @@ def density(data, sr, a, b, thresh=0.02):
 # --------------------------------------------------------------------------- #
 # transcription
 # --------------------------------------------------------------------------- #
-def transcribe(audio, sr, model_size, logf):
+def transcribe(audio, sr, model_size, logf, language=None):
     from faster_whisper import WhisperModel
     logf(f"      Loading Whisper model '{model_size}' on CPU (first run downloads it, free)...")
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     logf("      Transcribing audio (word timestamps on)...")
-    segments, _info = model.transcribe(audio,
-                                       word_timestamps=True, vad_filter=True)
+    options = {"word_timestamps": True, "vad_filter": True}
+    if language and language != "auto":
+        options["language"] = language
+    segments, _info = model.transcribe(audio, **options)
     segs = []
     for s in segments:
         words = [(float(w.start), float(w.end), w.word) for w in (s.words or [])]
@@ -161,7 +163,7 @@ def score_windows(segs, data, sr, min_len, max_len):
                 break
         if not bad:
             picked.append(c)
-        if len(picked) >= 12:
+        if len(picked) >= 15:
             break
     return picked
 
@@ -303,7 +305,7 @@ def _extract_audio(inp, ff, wav):
 
 
 def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
-                 captions=True, vertical=True, smart_crop=True, logf=print):
+                 captions=True, vertical=True, smart_crop=True, logf=print, language=None):
     """Safety-check the complete source before creating any clip or output folder."""
     if not str(inp or "").strip():
         raise ValueError("Choose a video file or paste a public video link.")
@@ -335,7 +337,7 @@ def run_pipeline(inp, outdir, model="base", clips=3, min_len=15, max_len=45,
             transcription_ran = False
             transcript = ""
             try:
-                segs = transcribe(data, sr, model, logf)
+                segs = transcribe(data, sr, model, logf, language=language)
                 transcription_ran = True
                 transcript = " ".join(segment["text"] for segment in segs if segment.get("text"))
             except Exception as exc:
@@ -435,6 +437,7 @@ def cli(argv=None):
                    help="Local video file or a supported public video link (including TikTok share links)")
     p.add_argument("--output", "-o", default="clips")
     p.add_argument("--model", default="base", choices=["tiny", "base", "small", "medium"])
+    p.add_argument("--language", default="auto", help="Spoken language code, or auto (default)")
     p.add_argument("--clips", type=int, default=3)
     p.add_argument("--min-len", type=float, default=15)
     p.add_argument("--max-len", type=float, default=45)
@@ -444,7 +447,8 @@ def cli(argv=None):
     a = p.parse_args(argv)
     try:
         run_pipeline(a.input, a.output, a.model, a.clips, a.min_len, a.max_len,
-                     not a.no_captions, not a.no_vertical, not a.no_smart_crop, logf=print)
+                     not a.no_captions, not a.no_vertical, not a.no_smart_crop, logf=print,
+                     language=a.language)
         return 0
     except ModerationBlocked as exc:
         result = exc.result
@@ -789,4 +793,5 @@ def gui():
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         sys.exit(cli())
-    gui()
+    from webapp import main as web_main
+    web_main()

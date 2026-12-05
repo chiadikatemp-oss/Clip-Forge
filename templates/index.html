@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5fb">
+  <title>ClipForge — local AI clipping workspace</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" data-view="create" aria-label="ClipForge home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><circle cx="8" cy="8" r="4"/><circle cx="8" cy="24" r="4"/><path d="M11 10.5 25 25M11 21.5 25 7"/></svg>
+        </span>
+        <span>ClipForge<small>local AI studio</small></span>
+      </a>
+      <nav class="nav" aria-label="Main navigation">
+        <button class="nav-item active" data-view="create"><span class="nav-icon">✦</span>Create</button>
+        <button class="nav-item" data-view="projects"><span class="nav-icon">▤</span>Projects</button>
+        <button class="nav-item" data-view="brand"><span class="nav-icon">◐</span>Brand kit</button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span>Settings</button>
+      </nav>
+      <div class="sidebar-spacer"></div>
+      <div class="local-card">
+        <span class="pulse-dot"></span>
+        <div><strong>Local by design</strong><p>Your source video stays on this device.</p></div>
+      </div>
+      <div class="sidebar-footer">ClipForge 2.0 <span>Windows · macOS · Linux</span></div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow" id="view-eyebrow">Workspace</p>
+          <h2 id="view-title">Create</h2>
+        </div>
+        <div class="topbar-actions">
+          <span class="privacy-pill"><span class="pulse-dot"></span>On-device processing</span>
+          <button class="icon-button" id="help-button" title="How ClipForge works" aria-label="Help">?</button>
+        </div>
+      </header>
+
+      <section class="view active" id="view-create">
+        <div class="hero">
+          <div class="hero-copy">
+            <span class="hero-badge">YOUR NEXT SHORTS ARE ALREADY RECORDED</span>
+            <h1>Turn long videos into<br><em>viral shorts.</em></h1>
+            <p>ClipForge finds the moments worth posting, follows the speaker, and writes word-by-word captions — all on your device.</p>
+            <div class="hero-points">
+              <span>✓ Ranked highlights</span><span>✓ Word-level editing</span><span>✓ No watermark</span>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <div class="mini-clip mini-back"><span>78</span><div class="mini-lines"></div></div>
+            <div class="mini-clip mini-front"><span>91</span><div class="mini-person">●</div><div class="mini-caption">this changes <mark>everything</mark></div></div>
+            <div class="floating-chip chip-one">9:16 · 1080p</div>
+            <div class="floating-chip chip-two">0 bytes uploaded</div>
+          </div>
+        </div>
+
+        <div class="create-grid">
+          <form class="card upload-card" id="upload-form">
+            <div class="card-heading">
+              <div><span class="step-number">01</span><h3>Add your video</h3></div>
+              <span class="subtle">MP4 · MOV · WebM · MKV</span>
+            </div>
+            <label class="dropzone" id="dropzone" for="file-input">
+              <span class="upload-icon" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none"><path d="M24 31V9m0 0-8 8m8-8 8 8M10 29v8a2 2 0 0 0 2 2h24a2 2 0 0 0 2-2v-8"/></svg>
+              </span>
+              <strong>Drop a long video here</strong>
+              <span>or <b>browse files</b> · up to 4 hours</span>
+              <small>Nothing is uploaded. Analysis and rendering run locally.</small>
+              <input id="file-input" name="file" type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv,.m4v" hidden>
+            </label>
+            <div class="selected-file" id="selected-file" hidden></div>
+            <div class="sample-row"><span>No footage handy?</span><button class="text-button" id="sample-button" type="button">▶ Try the 22s sample</button><small>Public-domain speech</small></div>
+            <div class="or-divider"><span>or paste a public link</span></div>
+            <div class="link-row">
+              <span class="link-icon">🔗</span>
+              <input id="link-input" name="link" type="text" placeholder="TikTok, YouTube, Instagram, Facebook, X, Twitch, Vimeo" autocomplete="off">
+            </div>
+            <label class="subtitle-row" for="subtitle-input">Optional captions <span>.srt / .vtt</span><input id="subtitle-input" name="subtitle" type="file" accept=".srt,.vtt"></label>
+            <button class="primary-button full" id="find-clips-button" type="submit"><span>✦</span> Find my clips</button>
+            <p class="form-note">Only clip videos you own or have permission to repurpose.</p>
+          </form>
+
+          <div class="create-side">
+            <div class="card brief-card">
+              <div class="card-heading"><div><span class="step-number">02</span><h3>Tell the AI what matters</h3></div></div>
+              <label class="field-label" for="brief-input">Editing brief <span>optional</span></label>
+              <textarea id="brief-input" name="brief" rows="4" placeholder="e.g. Find practical pricing advice, funny stories, and strong contrarian takes."></textarea>
+              <div class="brief-chips">
+                <button type="button" data-brief="Funny moments and unexpected stories">Funny moments</button>
+                <button type="button" data-brief="Practical advice with concrete numbers">Practical advice</button>
+                <button type="button" data-brief="Strong hooks and contrarian opinions">Bold takes</button>
+              </div>
+              <details class="analysis-options">
+                <summary>Model, language & analysis range</summary>
+                <div class="field-grid">
+                  <label><span class="field-label">Whisper model</span><select id="model-input" name="model"><option value="tiny">Tiny · fastest</option><option value="base" selected>Base · balanced</option><option value="small">Small · more accurate</option><option value="medium">Medium · best</option></select></label>
+                  <label><span class="field-label">Spoken language</span><select id="language-input" name="language"><option value="auto">Auto-detect</option><option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="fr">French</option><option value="de">German</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option></select></label>
+                </div>
+                <div class="time-grid range-grid"><label>From (seconds)<input id="range-start" name="range_start" type="number" min="0" step="1" value="0" placeholder="0"></label><label>To (seconds)<input id="range-end" name="range_end" type="number" min="1" step="1" placeholder="Full video"></label></div>
+                <p class="range-note">The safety check always covers the complete video. This range only limits which moments are ranked.</p>
+              </details>
+            </div>
+            <div class="card feature-card">
+              <h3>Everything in one local workspace</h3>
+              <div class="feature-list">
+                <div><span>01</span><p><strong>AI highlight & energy detection</strong>Ranked clips with a score, title, and reason.</p></div>
+                <div><span>02</span><p><strong>Speaker-aware reframing</strong>Active speaker, split screen, screen + cam, and more.</p></div>
+                <div><span>03</span><p><strong>Captions that feel native</strong>Bold, Box, Glow, Karaoke, Clean, Pop, or Off.</p></div>
+                <div><span>04</span><p><strong>Export without limits</strong>MP4, SRT, FCPXML, post captions, and ZIP.</p></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <section class="recent-section">
+          <div class="section-heading"><div><p class="eyebrow">Pick up where you left off</p><h3>Recent projects</h3></div><button class="text-button" data-view="projects">View all →</button></div>
+          <div class="project-strip" id="recent-projects"></div>
+        </section>
+      </section>
+
+      <section class="view" id="view-processing">
+        <div class="processing-card card">
+          <div class="progress-ring" id="progress-ring"><div><strong id="progress-number">0%</strong><span>complete</span></div></div>
+          <p class="eyebrow">Working locally</p>
+          <h1 id="processing-stage">Preparing your video…</h1>
+          <p id="processing-detail">ClipForge is reading the source and preparing a full safety check.</p>
+          <div class="processing-steps" id="processing-steps"></div>
+          <button class="text-button" data-view="projects">Back to projects</button>
+        </div>
+      </section>
+
+      <section class="view" id="view-editor">
+        <div class="editor-toolbar">
+          <div><button class="text-button" data-view="projects">← Projects</button><h3 id="editor-project-name">Untitled project</h3><p id="editor-project-meta"></p></div>
+          <div class="toolbar-actions"><button class="secondary-button" id="rerank-button">↻ Find different moments</button><button class="primary-button" id="export-all-button">Export selected</button></div>
+        </div>
+        <div class="editor-grid">
+          <aside class="card clips-panel">
+            <div class="panel-heading"><h3>AI picks <span id="clip-count">0</span></h3><label class="mini-search"><span>⌕</span><input id="clip-search" placeholder="Search clips"></label></div>
+            <div class="clip-list" id="clip-list"></div>
+            <button class="add-clip-button" id="add-clip-button">＋ Create clip from transcript</button>
+          </aside>
+
+          <div class="preview-column">
+            <div class="card preview-card">
+              <div class="preview-stage" id="preview-stage">
+                <video id="source-video" playsinline preload="metadata"></video>
+                <button class="play-overlay" id="play-button" aria-label="Play clip">▶</button>
+                <div class="preview-badge" id="preview-badge">9:16 · Active speaker</div>
+              </div>
+              <div class="preview-controls">
+                <button class="icon-button" id="restart-button" title="Restart clip">↺</button>
+                <span id="preview-time">0:00 / 0:00</span>
+                <input id="preview-scrub" type="range" min="0" max="1000" value="0">
+                <button class="secondary-button small" id="preview-button">Render preview</button>
+              </div>
+            </div>
+            <div class="card clip-detail">
+              <div class="clip-detail-head"><div><span class="score-badge" id="detail-score">0</span><div><h3 id="detail-title">Select a clip</h3><p id="detail-reason"></p></div></div><div style="display:flex;gap:6px"><button class="icon-button" id="duplicate-clip-button" title="Duplicate clip">⧉</button><button class="icon-button" id="delete-clip-button" title="Delete clip">×</button></div></div>
+              <div class="clip-stats"><span id="detail-range"></span><span id="detail-length"></span><span id="detail-source"></span></div>
+            </div>
+            <div class="card transcript-card">
+              <div class="panel-heading"><h3>Transcript</h3><div class="transcript-tools"><button class="text-button" id="set-start-mode">Set start</button><button class="text-button" id="set-end-mode">Set end</button></div></div>
+              <label class="mini-search transcript-search"><span>⌕</span><input id="transcript-search" placeholder="Search every word…"></label>
+              <div class="transcript" id="transcript"></div>
+              <p class="range-note">Click to seek · double-click a word to correct or hide it.</p>
+            </div>
+          </div>
+
+          <aside class="card inspector">
+            <div class="inspector-tabs" role="tablist">
+              <button class="active" data-tab="trim">Trim & text</button><button data-tab="captions">Captions</button><button data-tab="layout">Layout</button><button data-tab="brand">Brand</button><button data-tab="export">Export</button>
+            </div>
+            <div class="inspector-body">
+              <section class="tab-pane active" data-pane="trim">
+                <h4>Clip boundaries</h4>
+                <div class="time-grid"><label>Start (s)<input id="clip-start" type="number" step="0.1" min="0"></label><label>End (s)<input id="clip-end" type="number" step="0.1" min="0"></label></div>
+                <label class="field-label">Clip title<input id="clip-title" type="text" maxlength="120"></label>
+                <h4>Tight pacing</h4>
+                <label class="toggle-row"><span><strong>Remove silences</strong><small>Jump-cut long dead air</small></span><input type="checkbox" data-setting="remove_silences"><i></i></label>
+                <label class="toggle-row"><span><strong>Remove filler words</strong><small>Cut “um”, “uh”, and “like”</small></span><input type="checkbox" data-setting="remove_fillers"><i></i></label>
+                <label class="toggle-row"><span><strong>Smart punch-in</strong><small>Subtle zoom for emphasis</small></span><input type="checkbox" data-setting="punch_in"><i></i></label>
+                <label class="toggle-row"><span><strong>3s hook teaser</strong><small>Open with the final 3 seconds</small></span><input type="checkbox" data-setting="hook_teaser"><i></i></label>
+                <div class="info-box">Tip: click any word in the transcript, then choose <b>Set start</b> or <b>Set end</b> for a frame-clean cut.</div>
+              </section>
+              <section class="tab-pane" data-pane="captions">
+                <h4>Caption style</h4>
+                <div class="caption-grid" id="caption-styles"></div>
+                <label class="toggle-row"><span><strong>Safe-zone guide</strong><small>Keep captions clear of app UI</small></span><input type="checkbox" id="safe-zone-toggle"><i></i></label>
+                <div class="info-box">Captions are generated from editable word timestamps. Fix a word once and every clip and SRT uses the correction.</div>
+              </section>
+              <section class="tab-pane" data-pane="layout">
+                <h4>Aspect ratio</h4>
+                <div class="segmented" id="aspect-options"><button data-value="9:16" class="active">9:16</button><button data-value="1:1">1:1</button><button data-value="16:9">16:9</button></div>
+                <h4>Reframe mode</h4>
+                <div class="option-list" id="reframe-options">
+                  <button data-value="active" class="active"><span>◉</span><div><strong>Active speaker</strong><small>Follow the largest face</small></div></button>
+                  <button data-value="split"><span>▤</span><div><strong>2-speaker split</strong><small>Stack two faces vertically</small></div></button>
+                  <button data-value="screen_cam"><span>▣</span><div><strong>Screen + cam</strong><small>Picture-in-picture layout</small></div></button>
+                  <button data-value="center"><span>◎</span><div><strong>Center crop</strong><small>Stable and predictable</small></div></button>
+                  <button data-value="fit_blur"><span>▦</span><div><strong>Fit + blur</strong><small>Keep the full frame visible</small></div></button>
+                </div>
+                <h4>Horizontal framing</h4>
+                <input id="framing-position" type="range" min="0" max="100" value="50" aria-label="Horizontal framing position">
+                <div class="range-labels"><span>Left</span><output id="framing-output">Auto face</output><span>Right</span></div>
+                <p class="range-note">Drag to override face tracking for a manual crop.</p>
+              </section>
+              <section class="tab-pane" data-pane="brand">
+                <h4>Brand kit</h4>
+                <p class="muted">Saved locally and applied to every export.</p>
+                <label class="field-label">Font family<input id="inspector-font" type="text" placeholder="Arial Black"></label>
+                <div class="color-grid"><label>Caption<input id="inspector-caption-color" type="color" value="#ffffff"></label><label>Accent<input id="inspector-accent-color" type="color" value="#ffd60a"></label><label>Box<input id="inspector-box-color" type="color" value="#111111"></label></div>
+                <button class="secondary-button full" data-view="brand">Open brand kit</button>
+              </section>
+              <section class="tab-pane" data-pane="export">
+                <h4>Export settings</h4>
+                <label class="field-label">Resolution<select id="export-resolution"><option value="1080">1080p · recommended</option><option value="720">720p · smaller file</option></select></label>
+                <label class="toggle-row"><span><strong>Normalize loudness</strong><small>Target −14 LUFS for social</small></span><input type="checkbox" data-setting="loudness" checked><i></i></label>
+                <div class="export-list"><span>✓ H.264 MP4 + AAC</span><span>✓ Word-timed .srt</span><span>✓ Premiere / DaVinci .fcpxml</span><span>✓ Suggested caption + hashtags</span></div>
+                <button class="primary-button full" id="export-current-button">Export this clip</button>
+                <button class="secondary-button full" id="download-srt-button">Download SRT</button>
+                <button class="secondary-button full" id="download-xml-button">Download FCPXML</button>
+              </section>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section class="view" id="view-projects">
+        <div class="section-heading"><div><p class="eyebrow">Your local library</p><h1>Projects</h1><p class="muted">Every source, transcript, and export stays in your ClipForge folder.</p></div><button class="primary-button" data-view="create">＋ New project</button></div>
+        <div class="projects-grid" id="projects-grid"></div>
+      </section>
+
+      <section class="view" id="view-brand">
+        <div class="section-heading"><div><p class="eyebrow">Make every clip recognizable</p><h1>Brand kit</h1><p class="muted">One palette, one font, one logo — applied to every render.</p></div></div>
+        <form class="card brand-form" id="brand-form">
+          <div class="brand-preview"><div class="brand-logo-preview" id="brand-logo-preview">CF</div><div><h3 id="brand-preview-name">ClipForge</h3><p>Caption preview</p><div class="brand-caption-preview" id="brand-caption-preview">your story, <mark>your style</mark></div></div></div>
+          <div class="brand-fields">
+            <label class="field-label">Brand name<input id="brand-name" type="text" value="ClipForge"></label>
+            <label class="field-label">Caption font<input id="brand-font" type="text" value="Arial Black" placeholder="Arial Black, Verdana, Georgia…"></label>
+            <div class="color-grid"><label>Caption color<input id="brand-caption-color" type="color" value="#ffffff"></label><label>Accent / active word<input id="brand-accent-color" type="color" value="#ffd60a"></label><label>Caption box<input id="brand-box-color" type="color" value="#111111"></label></div>
+            <label class="logo-upload" for="brand-logo-input"><span>⇧</span><div><strong>Upload a logo</strong><small>PNG, JPG, or WebP · shown top-right</small></div><input id="brand-logo-input" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <button class="primary-button" type="submit">Save brand kit</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="view" id="view-settings">
+        <div class="section-heading"><div><p class="eyebrow">Tune your workspace</p><h1>Settings</h1><p class="muted">Defaults are stored on this device.</p></div></div>
+        <form class="card settings-form" id="settings-form">
+          <div class="field-grid"><label><span class="field-label">Default model</span><select id="settings-model"><option value="tiny">Tiny</option><option value="base">Base</option><option value="small">Small</option><option value="medium">Medium</option></select></label><label><span class="field-label">Default resolution</span><select id="settings-resolution"><option value="1080">1080p</option><option value="720">720p</option></select></label><label><span class="field-label">Default aspect</span><select id="settings-aspect"><option value="9:16">9:16</option><option value="1:1">1:1</option><option value="16:9">16:9</option></select></label><label><span class="field-label">Default captions</span><select id="settings-captions"><option value="bold">Bold</option><option value="box">Box</option><option value="glow">Glow</option><option value="karaoke">Karaoke</option><option value="clean">Clean</option><option value="pop">Pop</option><option value="off">Off</option></select></label></div>
+          <div class="settings-note"><strong>Where are my projects?</strong><p>ClipForge stores projects in your user data folder. Linked videos are downloaded there once so you can keep editing without another network request.</p></div>
+          <button class="primary-button" type="submit">Save settings</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="moderation-modal" hidden>
+    <div class="moderation-modal" role="alertdialog" aria-modal="true" aria-labelledby="moderation-title">
+      <div class="moderation-header"><span class="warning-icon">!</span><div><p id="moderation-kicker">POTENTIAL GUIDELINES VIOLATION</p><h2 id="moderation-title">Clipping blocked</h2></div></div>
+      <div class="moderation-body"><p id="moderation-summary"></p><div id="moderation-findings"></div><p class="moderation-note">No clips were created. This local safety screen is not an official TikTok decision and cannot certify visual-only content.</p></div>
+      <div class="moderation-actions"><a class="secondary-button" href="https://support.tiktok.com/community-guidelines" target="_blank" rel="noopener">Read TikTok guidelines</a><button class="primary-button" data-close-modal="moderation-modal">Review another video</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="word-modal" hidden>
+    <div class="small-modal card" role="dialog" aria-modal="true" aria-labelledby="word-modal-title"><h3 id="word-modal-title">Edit caption word</h3><label class="field-label">Word or phrase<input id="word-text" type="text" maxlength="120"></label><label class="toggle-row"><span>Hide from captions</span><input id="word-hidden" type="checkbox"><i></i></label><div class="modal-actions"><button class="secondary-button" data-close-modal="word-modal">Cancel</button><button class="primary-button" id="save-word-button">Save word</button></div></div>
+  </div>
+
+  <div class="modal-backdrop" id="export-modal" hidden>
+    <div class="small-modal card" role="dialog" aria-modal="true" aria-labelledby="export-modal-title"><h3 id="export-modal-title">Export clips</h3><p class="muted" id="export-modal-detail">Rendering happens locally. Keep this window open.</p><div id="export-results"></div><div class="modal-actions"><button class="secondary-button" data-close-modal="export-modal">Close</button><button class="primary-button" id="confirm-export-button">Start export</button></div></div>
+  </div>
+
+  <div class="modal-backdrop" id="help-modal" hidden>
+    <div class="small-modal card" role="dialog" aria-modal="true" aria-labelledby="help-title"><h3 id="help-title">How ClipForge works</h3><ol class="help-steps"><li><strong>Add a source.</strong> Your video stays on this device.</li><li><strong>Safety first.</strong> The full link, metadata, subtitles, and transcript are checked before clipping.</li><li><strong>Review the picks.</strong> Trim on word boundaries, edit captions, choose a layout, and preview.</li><li><strong>Export.</strong> Download MP4, SRT, FCPXML, suggested post text, or a ZIP.</li></ol><p class="muted">The checker is a conservative local rule set, not TikTok’s official moderation system. Visual-only content still needs human review.</p><div class="modal-actions"><button class="primary-button" data-close-modal="help-modal">Got it</button></div></div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+  <div class="loading-overlay" id="loading-overlay" hidden><div class="spinner"></div><p>Working locally…</p></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

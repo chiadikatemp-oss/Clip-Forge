@@ -20,5 +20,10 @@ subprocess.check_call([PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--one
                        "--collect-data", "cv2",
                        "--collect-all", "faster_whisper",
                        "--collect-all", "yt_dlp",
+                       "--collect-all", "flask",
+                       "--collect-all", "werkzeug",
+                       "--hidden-import", "webapp",
+                       "--add-data", os.path.join(HERE, "templates") + ";templates",
+                       "--add-data", os.path.join(HERE, "static") + ";static",
                        "clipforge.py"])
 print("\nBuilt: " + os.path.abspath(os.path.join("dist", "ClipForge.exe")))

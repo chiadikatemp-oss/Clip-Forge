@@ -28,6 +28,11 @@ jobs:
           --collect-data cv2
           --collect-all faster_whisper
           --collect-all yt_dlp
+          --collect-all flask
+          --collect-all werkzeug
+          --hidden-import webapp
+          --add-data "templates;templates"
+          --add-data "static;static"
           clipforge.py
       - name: Upload artifact
         uses: actions/upload-artifact@v4

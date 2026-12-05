@@ -600,3 +600,47 @@ def moderation_failed(message: str) -> ModerationResult:
         summary="The safety check could not be completed. Clipping is disabled.",
         note=message,
     )
+
+
+def moderation_to_dict(result: ModerationResult) -> dict:
+    """JSON-safe representation used by the local web workspace."""
+    return {
+        "allowed": result.allowed,
+        "status": result.status,
+        "summary": result.summary,
+        "note": result.note,
+        "checked_sources": list(result.checked_sources),
+        "findings": [
+            {
+                "category": finding.category,
+                "description": finding.description,
+                "evidence": finding.evidence,
+                "source": finding.source,
+                "severity": finding.severity,
+                "guideline_url": finding.guideline_url,
+            }
+            for finding in result.findings
+        ],
+    }
+
+
+def moderation_from_dict(data: dict | None) -> ModerationResult | None:
+    if not data:
+        return None
+    try:
+        return ModerationResult(
+            allowed=data.get("allowed") is True,
+            status=str(data.get("status") or "error"),
+            summary=str(data.get("summary") or ""),
+            findings=tuple(Finding(
+                category=str(item.get("category") or "Policy"),
+                description=str(item.get("description") or ""),
+                evidence=str(item.get("evidence") or ""),
+                source=str(item.get("source") or "Content"),
+                severity=str(item.get("severity") or "block"),
+            ) for item in data.get("findings", [])),
+            checked_sources=tuple(data.get("checked_sources") or []),
+            note=str(data.get("note") or ""),
+        )
+    except (TypeError, ValueError):
+        return moderation_failed("The stored moderation result could not be read.")

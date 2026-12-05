@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import clipforge
 from moderation import ModerationBlocked
-from source_loader import _clean_subtitle_text, _download_video_link, open_video_source
+from source_loader import _clean_subtitle_text, _download_video_link, open_video_source, parse_subtitle_timing
 
 
 class PipelineModerationTests(unittest.TestCase):
@@ -138,6 +138,16 @@ class SourceLoaderTests(unittest.TestCase):
     def test_subtitle_cleanup_removes_timestamps_and_markup(self):
         raw = "WEBVTT\nNOTE comment\n\n1\n00:00.000 --> 00:05.000\n<v Roger>Hello</v> there.\n"
         self.assertEqual(_clean_subtitle_text(raw), "Hello there.")
+
+    def test_subtitle_timing_parser_produces_editable_word_timestamps(self):
+        raw = ("WEBVTT\n\n00:00.000 --> 00:02.000\n<v Roger>Hello there</v>\n\n"
+               "00:02.500 --> 00:04.000\nA safe video.\n")
+        segments = parse_subtitle_timing(raw)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(segments[0]["text"], "Hello there")
+        self.assertEqual([item["text"] for item in segments[0]["words"]], ["Hello", "there"])
+        self.assertAlmostEqual(segments[0]["words"][1]["end"], 2.0)
+        self.assertEqual(segments[1]["start"], 2.5)
 
     def test_downloader_uses_safe_options_and_returns_metadata(self):
         captured = {}

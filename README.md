@@ -1,97 +1,144 @@
-# ClipForge — free AI clipper (Windows)
+# ClipForge — local AI clipping workspace
 
-Turns long videos into scored, vertical, captioned short clips — locally,
-no API keys, no subscriptions, no limits. Choose a local file or paste a public
-video link. Everything is open source:
-[Whisper](https://github.com/SYSTRAN/faster-whisper) for speech, ffmpeg for cutting.
+Turn long videos into ranked, captioned short clips. ClipForge runs a private
+web workspace on your computer: upload a video or paste a supported public link,
+review AI-selected moments, edit on word boundaries, choose a layout, and export
+MP4/SRT/FCPXML or a ZIP. The browser interface follows the local-first workflow
+popularized by Clipping AI; the analysis, safety checks, and rendering are
+implemented in this repository.
 
-## What it does
+No API keys or subscriptions. Local videos are not uploaded to a cloud service.
+The first transcription run downloads an open-source Whisper model; linked videos
+are downloaded to your machine for checking and editing.
 
-1. Transcribes the audio with local Whisper (word timestamps; model downloads once, free).
-2. Scores every sentence-aligned window for "virality": hook keywords, numbers/prices,
-   questions, speech energy/density, and a sweet-spot length bonus (~30 s).
-3. Picks the top N non-overlapping clips and cuts them frame-accurately.
-4. Reframes to 9:16 (1080x1920) with optional face-aware crop.
-5. Burns bold word-group captions (TikTok style) into each clip.
-6. Exports H.264 + AAC MP4s ready to post.
+## Workspace features
 
-Before step 1, a mandatory Community Guidelines safety gate checks the **complete
-source**, not just the selected highlight. A failed or incomplete check prevents
-clipping and creates no output folder.
+- **Import:** drag/drop MP4, MOV, WebM, MKV, AVI, or M4V; optional SRT/VTT; public
+  TikTok, YouTube, Instagram, Facebook, X, Twitch, and Vimeo video links; or try
+  the bundled 22-second public-domain speech sample.
+- **Analysis:** automatic language detection or a chosen language, word-timed
+  transcription, audio-energy scoring, an optional editing brief, and an optional
+  analysis range. The safety check always covers the complete source.
+- **Highlights:** up to 15 non-overlapping picks with 0–100 scores, titles, and
+  reasons; rerank for a different set; search, duplicate, delete, or create a clip
+  manually from two transcript words.
+- **Editing:** click a word to seek, double-click to correct or hide it, or use
+  **Set start / Set end** for clean boundaries.
+- **Layouts:** 9:16, 1:1, and 16:9; active-speaker tracking, two-speaker split,
+  screen + cam, center crop, or fit + blur; draggable horizontal framing.
+- **Captions:** Bold, Box, Glow, Karaoke, Clean, Pop, or Off; editable word times;
+  safe-zone overlay; local Brand Kit colors, font, name, and logo.
+- **Pacing:** remove long silences and filler words, add a subtle punch-in, or
+  prepend a three-second hook teaser. Captions, SRT, and FCPXML follow the cuts.
+- **Export:** H.264/AAC MP4 at 720p or 1080p with optional −14 LUFS normalization,
+  SRT, FCPXML editing timeline, suggested post text, or a ZIP of selected clips.
+- **Library:** projects, transcripts, settings, and exports persist locally.
 
-Falls back gracefully: if Whisper can't run but a readable subtitle track exists,
-it uses those subtitles for moderation and scores clips by speech energy instead
-(still cuts + reframes, just without captions). Without speech recognition or
-subtitles, the safety check fails closed and clipping is blocked.
+## Run it
 
-## Community Guidelines safety gate
+```bash
+python -m pip install -r requirements.txt
+python clipforge.py
+```
 
-- **Links:** validates the URL before downloading, rejects lookalike/private or
-  non-video links, and scans decoded link text for policy violations.
-- **Videos:** scans the file name, title, description, tags/categories, available
-  subtitles, and the **full audio transcript** with local Whisper.
-- **Enforcement:** any violation or uncertain policy match blocks clipping in
-  both the GUI and CLI. No clip is rendered and no output directory is created.
-- **Warning:** the GUI shows a bright yellow/red modal with the matched policy
-  category, source, evidence, and a button to open
-  [TikTok's Community Guidelines](https://support.tiktok.com/community-guidelines).
-  The CLI prints the same findings and exits with status `3`.
-- **Supported links:** TikTok (including `vm.tiktok.com` / `vt.tiktok.com` share
-  links), YouTube, Instagram, Facebook, X, Twitch, and Vimeo. Downloads are
-  temporary and deleted after processing.
-- **Privacy:** link downloads, transcription, and moderation run on your machine;
-  content is not sent to a moderation service.
-- **Rights:** only download and clip content you own or have permission to use;
-  each platform's terms still apply.
+`clipforge.py` opens the workspace in your default browser. You can also run it
+directly or choose a port:
 
-This is a conservative, rule-based preflight — **not TikTok's official moderation
-system**. TikTok does not provide a public API that certifies arbitrary videos.
-The checker does not analyze visual frames or on-screen text, can produce false
-positives/negatives, and a passed check is not a guarantee that TikTok will accept
-a clip. Review the official guidelines and the visuals yourself before posting.
-Policy rules live in `moderation.py` and should be reviewed as TikTok updates them.
+```bash
+python webapp.py --port 8000
+python webapp.py --host 0.0.0.0 --port 8000 --no-browser
+```
 
-## Usage
+The default bind address is `127.0.0.1`. Only expose it to your network if you
+understand that the local API has no user accounts. State-changing browser
+requests are checked for same-origin access.
 
-Install dependencies: `python -m pip install -r requirements.txt`
+### Data location
 
-GUI: `python clipforge.py` — pick a video or paste a link, choose settings, then
-click **Check guidelines & clip**.
+- Linux/macOS: `~/.clipforge/`
+- Windows: `%USERPROFILE%\.clipforge\`
 
-CLI: `python clipforge.py --input video.mp4 --output clips --model base --clips 3`
+Projects live in `projects/<id>/`, exports in that project's `exports/` folder,
+and Brand Kit/settings in `brand.json` and `settings.json`. Set
+`CLIPFORGE_DATA_DIR` to use another folder. The source file is retained so you can
+reopen and re-export without downloading it again. Deleting a project removes its
+source, transcript, and exports.
 
-CLI links work too:
-`python clipforge.py --input "https://vm.tiktok.com/ZM12345/" --output clips`
+## Mandatory Community Guidelines safety gate
 
-Options: `--model tiny|base|small|medium`, `--min-len/--max-len` seconds,
-`--no-captions`, `--no-vertical`, `--no-smart-crop`.
+Every source is checked before a clip can be rendered:
 
-First run with a model downloads it from Hugging Face (tiny ~75 MB, base ~145 MB);
-afterwards it runs fully offline.
+1. Validate a link before any download; reject private, malformed, profile,
+   playlist, lookalike, and non-video URLs.
+2. Scan file name, title, description, tags/categories, link text, and available
+   subtitles.
+3. Transcribe and scan the **complete audio**, not only selected highlights.
+4. Scan a differing subtitle track as well.
+5. Require a passed result before preview, MP4 export, SRT/FCPXML, or post-text
+   generation. Editable transcript words and clip titles are checked again at
+   export time so edits cannot bypass the gate.
 
-## Build ClipForge.exe (free, two ways)
+Definite violations, review findings, missing transcripts, and moderation failures
+all block clipping. The browser shows a bright yellow/red warning with the policy
+category, source, and evidence. The CLI prints the same findings and exits with
+status `3`. If Whisper is unavailable, a supplied timed SRT/VTT can provide the
+moderation transcript and editable word timestamps; without speech recognition
+or readable subtitles, the check fails closed.
 
-**A. On any Windows PC:** install Python 3.9+ (check "Add to PATH"), then
-double-click `build_windows.bat` (or run `python build_windows.py`).
-Result: `dist\ClipForge.exe` — a single self-contained file (ffmpeg bundled inside).
+This is a conservative local rule set, **not TikTok's official moderation
+system**. TikTok does not offer a public API that certifies arbitrary videos. The
+checker does not inspect visual frames or text shown only on screen, and it can
+produce false positives or negatives. A pass is not a guarantee of acceptance.
+Review the [TikTok Community Guidelines](https://support.tiktok.com/community-guidelines)
+and the visuals yourself before posting. Only clip content you own or have
+permission to repurpose.
 
-**B. No Windows needed:** push this folder to a free GitHub repo and let GitHub
-compile it: the included `.github/workflows/build-exe.yml` builds on every push and
-publishes `ClipForge-exe` as a downloadable artifact (Actions tab → latest run →
-Artifacts).
+## CLI
 
-The exe is unsigned, so Windows SmartScreen shows a "unknown publisher" warning on
-first run: click *More info → Run anyway*. That's normal for any free self-built tool.
+The original one-shot pipeline remains available:
 
-## Notes
+```bash
+python clipforge.py --input video.mp4 --output clips --model base --clips 3
+python clipforge.py --input "https://vm.tiktok.com/ZM12345/" --output clips
+```
 
-- Captions use the font "Arial Black" (present on Windows; falls back gracefully elsewhere).
-- Face-aware crop uses OpenCV's bundled Haar cascade; center crop if no face found.
-- License of this script: MIT. Bundled binaries (ffmpeg via imageio-ffmpeg, Whisper
-  models) are free/open-licensed and carry their own terms.
+Options: `--model tiny|base|small|medium`, `--language auto|en|es|...`,
+`--min-len/--max-len` seconds, `--no-captions`, `--no-vertical`,
+`--no-smart-crop`.
+
+## Build ClipForge.exe
+
+**On Windows:** install Python 3.11, then double-click `build_windows.bat` or run
+`python build_windows.py`. The result is `dist\ClipForge.exe`; Flask, templates,
+static assets, ffmpeg, OpenCV, faster-whisper, and yt-dlp are bundled.
+
+**With GitHub Actions:** push to a repository containing
+`.github/workflows/build-exe.yml`. The workflow runs the tests, builds the exe, and
+uploads a `ClipForge-exe` artifact from the Actions run.
+
+The executable is unsigned. Windows SmartScreen may show an unknown-publisher
+warning on first launch; this is normal for a self-built free tool.
 
 ## Tests
 
-Run the offline moderation and pipeline regression tests with:
+```bash
+python -m unittest discover -s tests -v
+```
 
-`python -m unittest discover -s tests -v`
+The suite covers fail-closed moderation, link handling, subtitle fallback, the
+browser API, Brand Kit/settings, caption/timeline generation, FCPXML, and a real
+synthetic FFmpeg preview render. The render smoke test skips if FFmpeg cannot
+create its local fixture.
+
+## Notes
+
+- Captions default to Arial Black and fall back gracefully when it is unavailable.
+  libass provides Unicode/RTL shaping; install a font that covers your language
+  for best results.
+- Active-speaker mode uses OpenCV's bundled Haar cascade and falls back to center
+  crop when no face is found. It is not a semantic speaker detector.
+- Linked-video availability and platform terms can change; a failed download
+  blocks clipping rather than skipping the safety check.
+- License of the application code: MIT. Bundled dependencies and binaries retain
+  their own licenses. The bundled sample uses public-domain U.S. government
+  speech; provenance is in `static/SAMPLE-LICENSE.txt`.

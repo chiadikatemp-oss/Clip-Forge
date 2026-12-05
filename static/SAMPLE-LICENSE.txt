@@ -1,0 +1,21 @@
+ClipForge bundled sample
+=======================
+
+sample.mp4 is a ClipForge-generated demonstration video. Its visual background,
+layout, and text were created for ClipForge and are provided under the project's
+MIT license.
+
+The narration is an 11-second excerpt of President John F. Kennedy's 1961
+inaugural address ("And so, my fellow Americans, ask not what your country can do
+for you — ask what you can do for your country."). It is a United States
+federal government work and is public domain in the United States. Other
+jurisdictions may apply different rules; check before redistributing.
+
+Audio mirror used to create this sample:
+https://github.com/Diogo-Esteves/polyVocal/blob/main/src-tauri/fixtures/jfk.wav
+Repository commit/tree reference: main, fixture SHA-256 content identity
+3184d372cd2f8b804d3a540c70ec50d927b335d2 (GitHub blob SHA, not SHA-256).
+
+The source WAV is not required at runtime and is not bundled. The sample MP4 is
+included only so users can try the local upload, analysis, editing, preview, and
+export workflow without supplying their own footage.

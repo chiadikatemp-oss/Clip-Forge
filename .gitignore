@@ -9,3 +9,10 @@ build/
 dist/
 *.spec
 clips/
+
+# Local workspace smoke tests
+.clipforge-smoke/
+render-smoke-*/
+
+# Local live-preview data
+.preview-data/

@@ -1,57 +1,76 @@
 ==========================================================
- ClipForge - how to get the app onto your PC
+ ClipForge - local AI clipping workspace
 ==========================================================
 
-WHAT IS IN THIS ZIP
-  ClipForge/    the app + everything needed to build it
-  demo-clips/   two example clips the app made - open them
-                to see exactly what it produces
+WHAT YOU GET
+  A private browser workspace for turning long videos into
+  ranked short clips. Your source video stays on your device.
+  No account, API key, or subscription is required.
 
-YOU NEED A WINDOWS PC TO RUN THE APP.
-Two free ways to get ClipForge.exe:
+GET CLIPFORGE.EXE ON WINDOWS
 
-WAY 1 - simplest (if you have Windows)
-  1. Install Python from https://www.python.org/downloads/
-     IMPORTANT: on the first installer screen tick
-     "Add python.exe to PATH", then Install Now.
-  2. Open the ClipForge folder and double-click
-     build_windows.bat
-  3. Wait a few minutes. Your app appears at:
+WAY 1 - build on your PC
+  1. Install Python 3.11 from https://www.python.org/downloads/
+     Tick "Add python.exe to PATH" in the installer.
+  2. Open this ClipForge folder and double-click build_windows.bat
+     (or run: python build_windows.py).
+  3. Wait a few minutes. The app is created at:
      ClipForge\dist\ClipForge.exe
-  4. Double-click ClipForge.exe. If Windows shows a blue
-     SmartScreen box: click "More info" then "Run anyway"
-     (normal for any self-built free tool).
+  4. Double-click ClipForge.exe. Your browser opens the workspace.
+     If Windows SmartScreen appears, choose "More info" then
+     "Run anyway" (normal for a self-built free app).
 
-WAY 2 - no Windows / no installs (free GitHub build robot)
-  1. Create a free account at github.com
-  2. New repository -> upload the files from inside the
-     ClipForge folder (KEEP the hidden .github folder -
-     it contains the build robot)
-  3. GitHub builds the exe automatically (~5 min):
-     your repo -> "Actions" tab -> latest run ->
-     download the "ClipForge-exe" artifact
-  4. Unzip that download = ClipForge.exe
+WAY 2 - use the included GitHub build robot
+  1. Upload this folder to a GitHub repository. Keep the hidden
+     .github folder - it contains the build workflow.
+  2. Open the repository's "Actions" tab and wait for the build.
+  3. Download the "ClipForge-exe" artifact from the finished run.
+  4. Unzip it and double-click ClipForge.exe.
 
-RUNNING CLIPFORGE
-  - Double-click it: a window opens. Pick your video OR
-    paste a public TikTok/YouTube/Instagram/Facebook/X/
-    Twitch/Vimeo video link, choose settings, then press
-    "Check guidelines & clip".
-  - Before clipping, the app checks the link, title,
-    description, subtitles, and the FULL audio transcript
-    against TikTok Community Guidelines rules.
-  - If a violation is found (or the content cannot be
-    checked), clipping is blocked, no clips are created,
-    and a bright red/yellow warning explains why.
-  - The first run downloads a free speech-recognition
-    model (~75-145 MB), once. After that it runs locally.
-  - Finished clips land in a folder next to your video
-    (or in the "clips" folder when using a link), already
-    vertical 9:16 with captions burned in.
-  - This is a local safety screen, not TikTok's official
-    decision. It does not inspect visual frames or text
-    shown only on screen, so review the video yourself
-    before posting.
+RUNNING FROM SOURCE
+  python -m pip install -r requirements.txt
+  python clipforge.py
 
-STUCK? Reply to the assistant who gave you this zip and
-describe exactly what you see on screen.
+MAKE YOUR FIRST CLIPS
+  1. Drag in an MP4, MOV, WebM, MKV, AVI, or M4V video, paste
+     a public TikTok / YouTube / Instagram / Facebook / X /
+     Twitch / Vimeo video link, or click "Try the 22s sample".
+  2. Optionally add an SRT/VTT, choose a language/model, write an
+     editing brief, or limit the analysis range.
+  3. Click "Find my clips". Progress and the safety result appear
+     in the browser.
+  4. Review the ranked picks. Click a transcript word to seek;
+     double-click it to correct or hide it. Use "Set start" and
+     "Set end" for clean cuts, or create a manual clip.
+  5. Choose captions, aspect ratio, speaker reframing, framing,
+     Brand Kit, and pacing. Click "Render preview" to see the
+     actual exported look.
+  6. Export one clip, or tick clips and export a ZIP with MP4,
+     SRT, FCPXML, and suggested post text.
+
+SAFETY FIRST
+  Before clipping, ClipForge checks the link, file name, title,
+  description, tags/categories, available subtitles, and the FULL
+  audio transcript. A violation, uncertain policy match, or
+  incomplete check blocks every render. A bright yellow/red
+  warning shows the category and evidence. Edited captions and
+  clip titles are checked again before export.
+
+  This is a conservative local safety screen, not TikTok's
+  official decision. It does not inspect visual frames or text
+  shown only on screen, so review the video yourself. A passed
+  check does not guarantee TikTok will accept a clip.
+
+PRIVACY AND STORAGE
+  Local videos are not uploaded. Links are downloaded to your
+  device for checking and retained with the project. The first
+  Whisper run downloads a free speech model; later runs are
+  offline. Projects and exports are stored in:
+    Windows: %USERPROFILE%\.clipforge
+    macOS:   ~/.clipforge
+    Linux:   ~/.clipforge
+  Delete a project in the workspace to remove its local files.
+
+NEED HELP?
+  Read README.md for the full feature list, CLI, data location,
+  safety limitations, and build instructions.
