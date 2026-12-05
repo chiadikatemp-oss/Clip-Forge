@@ -1,50 +1,84 @@
-# ClipForge — free AI clipper (Windows)
+# ClipForge
 
-Turns any long video into scored, vertical, captioned short clips — fully offline,
-no API keys, no subscriptions, no limits. Everything is open source:
-[Whisper](https://github.com/SYSTRAN/faster-whisper) for speech, ffmpeg for cutting.
+**Free AI clipping that runs on your own machine.** Drop in a long video — podcast, interview,
+livestream, webinar — and get scored, vertical, captioned clips ready for TikTok, Reels and
+Shorts. No upload, no watermark, no account.
 
-## What it does
+This repository contains two things:
 
-1. Transcribes the audio with local Whisper (word timestamps; model downloads once, free).
-2. Scores every sentence-aligned window for "virality": hook keywords, numbers/prices,
-   questions, speech energy/density, and a sweet-spot length bonus (~30 s).
-3. Picks the top N non-overlapping clips and cuts them frame-accurately.
-4. Reframes to 9:16 (1080x1920) with optional face-aware crop.
-5. Burns bold word-group captions (TikTok style) into each clip.
-6. Exports H.264 + AAC MP4s ready to post.
+| Path | What it is |
+| --- | --- |
+| `/` (Next.js app) | The ClipForge web app: marketing site + full clipping studio that renders locally in the browser. |
+| `clipforge.py` | The original offline desktop clipper (Python + faster-whisper + ffmpeg), kept for batch jobs on a workstation. |
 
-Falls back gracefully: if Whisper can't run, it scores clips by speech energy instead
-(still cuts + reframes, just without captions).
+## Run the web app
 
-## Usage
+```bash
+npm install
+npm run dev      # http://localhost:3000
+```
 
-GUI: `python clipforge.py` — pick video, settings, Start clipping.
-CLI: `python clipforge.py --input video.mp4 --output clips --model base --clips 3`
+Requirements: Node 18+ and a recent Chrome, Edge, Firefox or Safari.
 
-Options: `--model tiny|base|small|medium`, `--min-len/--max-len` seconds,
-`--no-captions`, `--no-vertical`, `--no-smart-crop`.
+### What works end to end, locally
 
-First run with a model downloads it from Hugging Face (tiny ~75 MB, base ~145 MB);
-afterwards it runs fully offline.
+- **Open a file** — MP4/MOV/MKV/WebM via the browser's own decoder. Nothing is uploaded; there is
+  no upload endpoint in the app.
+- **Transcript** — the demo episode ships with scripted word timings; real files get an
+  energy-aligned transcript pass (see *Honest limits*).
+- **Scoring** — every sentence-aligned window is scored for hook strength, numbers and specifics,
+  questions, vocal energy, filler density, speaker count and sweet-spot length, then de-duplicated
+  with non-max suppression. Each clip gets a 0–100 score, a title and a one-line reason.
+- **Editing** — move cuts to any word, search the whole transcript to build a clip by hand, ignore
+  or delete clips, re-rank with an editing brief.
+- **Reframing** — 9:16 / 1:1 / 16:9, active-speaker crop, two-speaker split screen, Screen + Cam,
+  centre crop, fit-with-blur, smart punch-in zoom, safe-zone guides.
+- **Captions** — six styles (Bold, Box, Glow, Karaoke, Clean, Pop) plus Off, word-by-word in the
+  preview and burned into exports with shipped OFL fonts.
+- **Pacing** — jump-cut filler words and long silences (video *and* audio), 3-second hook teaser,
+  loudness levelling.
+- **Export** — `.mp4`/`.webm` via canvas + WebAudio + MediaRecorder, or frame-accurate H.264 through
+  an on-demand `ffmpeg.wasm` core with libass captions; plus `.srt`, `.ass`, Premiere/DaVinci
+  FCPXML, EDL and a suggested post caption.
 
-## Build ClipForge.exe (free, two ways)
+### Built-in demo episode
 
-**A. On any Windows PC:** install Python 3.9+ (check "Add to PATH"), then
-double-click `build_windows.bat` (or run `python build_windows.py`).
-Result: `dist\ClipForge.exe` — a single self-contained file (ffmpeg bundled inside).
+The studio boots with a self-contained demo: a ~2-minute two-person interview whose audio is
+synthesised with an `OfflineAudioContext` (real speech-like energy, real silences) and whose video is
+painted frame by frame on a canvas. That is what powers the animated phone previews on the landing
+page, the examples page and the studio itself — no media files are downloaded at runtime.
 
-**B. No Windows needed:** push this folder to a free GitHub repo and let GitHub
-compile it: the included `.github/workflows/build-exe.yml` builds on every push and
-publishes `ClipForge-exe` as a downloadable artifact (Actions tab → latest run →
-Artifacts).
+## Pages
 
-The exe is unsigned, so Windows SmartScreen shows a "unknown publisher" warning on
-first run: click *More info → Run anyway*. That's normal for any free self-built tool.
+`/` landing · `/studio` clipping studio · `/examples` · `/pricing` · `/podcast-clip-maker` ·
+`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/about` · `/opus-clip-alternative` ·
+`/how-to-turn-long-videos-into-shorts` · `/support` · `/legal/privacy` · `/legal/terms`
 
-## Notes
+## Honest limits
 
-- Captions use the font "Arial Black" (present on Windows; falls back gracefully elsewhere).
-- Face-aware crop uses OpenCV's bundled Haar cascade; center crop if no face found.
-- License of this script: MIT. Bundled binaries (ffmpeg via imageio-ffmpeg, Whisper
-  models) are free/open-licensed and carry their own terms.
+- **Speech recognition.** Real files get an audio-energy transcript pass so scoring, cutting,
+  captions timing and export all work, but the words themselves are not recognised in this build —
+  the demo episode and scripted timings produce the full experience. A Whisper model can be dropped
+  into `src/lib/pipeline.ts::transcribe` (the desktop `clipforge.py` already does this locally).
+- **Export speed.** Rendering happens on your CPU, so a 45-second 1080p clip takes roughly real
+  time. The `ffmpeg.wasm` engine is a one-time ~31 MB download and is slower still.
+- **Plans.** Free/Pro state and limits are enforced locally on your device (clear site data to
+  reset). There is no payment backend in this repository.
+- **Legal.** Only clip videos you own or have permission to repurpose.
+
+## Desktop clipper (optional)
+
+```bash
+pip install -r requirements.txt
+python clipforge.py                       # GUI
+python clipforge.py -i video.mp4 -o clips --model base --clips 3   # CLI
+```
+
+See `START_HERE.txt` for building `ClipForge.exe` on Windows (locally or with the included GitHub
+Action).
+
+## Fonts & licences
+
+Caption and UI fonts are served from `public/fonts` under the SIL Open Font License 1.1:
+Anton, Archivo Black, Bebas Neue, Poppins, Playfair Display and Inter (licence texts alongside the
+files). `ffmpeg.wasm` is LGPL/GPL as configured upstream. The application code is MIT.
