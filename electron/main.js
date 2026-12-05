@@ -168,7 +168,6 @@ function createWindow() {
     if (!SMOKE) mainWindow.show();
   });
 
-  if (SMOKE) runSmokeTest();
   mainWindow.on("closed", () => (mainWindow = null));
 
   // keep navigation inside the app; send real links to the browser
@@ -184,10 +183,16 @@ function createWindow() {
     }
   });
 
-  const target = IS_DEV ? DEV_URL : appUrl("/");
-  mainWindow.loadURL(target);
+  if (SMOKE) {
+    // runSmokeTest() drives the load itself and owns the process exit code
+    runSmokeTest();
+  } else {
+    const target = IS_DEV ? DEV_URL : appUrl("/");
+    mainWindow.loadURL(target);
+  }
 
   mainWindow.webContents.on("did-fail-load", (_e, code, desc, url) => {
+    if (SMOKE) return;
     if (IS_DEV) {
       setTimeout(() => mainWindow && mainWindow.loadURL(DEV_URL), 1200);
     } else {
@@ -374,17 +379,6 @@ ipcMain.handle("app:read-file", async (_e, filePath) => {
   return new Uint8Array(buf);
 });
 
-ipcMain.handle("app:open-sample", async () => {
-  const fromDisk = path.join(ROOT, "samples", "sample-interview.mp4");
-  const src = fs.existsSync(fromDisk)
-    ? fromDisk
-    : path.join(app.getAppPath(), "out", "samples", "sample-interview.mp4");
-  if (!fs.existsSync(src)) return null;
-  const stat = await fsp.stat(src);
-  // the sample may live inside the asar archive: hand the renderer bytes
-  return { path: src, name: "sample-interview.mp4", size: stat.size };
-});
-
 /* ------------------------------------------------------------------ smoke */
 
 /**
@@ -398,6 +392,10 @@ async function runSmokeTest() {
   const outPath = SMOKE_OUT || path.join(os.tmpdir(), "clipforge-smoke.json");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const verdict = { ok: false, checks: {}, at: new Date().toISOString() };
+  const watchdog = setTimeout(() => {
+    console.error("SMOKE FAIL: timed out after 180s");
+    app.exit(1);
+  }, 180000);
 
   try {
     await mainWindow.loadURL(appUrl("/studio/"));
@@ -459,6 +457,7 @@ async function runSmokeTest() {
   } catch (err) {
     console.error("smoke: cannot write verdict", err);
   }
+  clearTimeout(watchdog);
   console.log("SMOKE " + (verdict.ok ? "PASS" : "FAIL"), JSON.stringify(verdict.checks).slice(0, 800));
   app.exit(verdict.ok ? 0 : 1);
 }

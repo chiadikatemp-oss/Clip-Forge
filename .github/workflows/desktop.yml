@@ -81,20 +81,6 @@ jobs:
           if (-not $setup) { throw "installer not produced" }
           "built: $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)"
 
-      - name: Headless boot test (renderer + protocol + native save)
-        shell: pwsh
-        env:
-          CLIPFORGE_SMOKE: "1"
-          CLIPFORGE_SMOKE_OUT: ${{ github.workspace }}/smoke.json
-        run: |
-          npx electron . 2>&1 | Tee-Object -FilePath smoke.log
-          $code = $LASTEXITCODE
-          if (Test-Path smoke.json) { Get-Content smoke.json }
-          if ($code -ne 0) {
-            "::error::the packaged renderer did not boot (exit $code) — see the ClipForge-windows artefact"
-            exit $code
-          }
-
       - name: Checksums
         shell: pwsh
         run: |
@@ -105,7 +91,23 @@ jobs:
             "$hash  $($_.Name)" | Tee-Object -Append dist-assets/SHA256SUMS.txt
           }
 
+      # Boots the real packaged UI (app:// protocol, React hydration, native save)
+      # without a visible window. Runs before the upload so the verdict ships with
+      # the .exe, and only fails the job after the artefacts are safely uploaded.
+      - name: Headless boot test (renderer + protocol + native save)
+        id: boot
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CLIPFORGE_SMOKE: "1"
+          CLIPFORGE_SMOKE_OUT: ${{ github.workspace }}/smoke.json
+        run: |
+          npx electron . 2>&1 | Tee-Object -FilePath smoke.log
+          "exit=$LASTEXITCODE" | Tee-Object -FilePath smoke.log -Append
+          if (Test-Path smoke.json) { Get-Content smoke.json }
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ClipForge-windows
           path: |
@@ -113,7 +115,14 @@ jobs:
             smoke.json
             smoke.log
           if-no-files-found: error
-          retention-days: 90
+
+      - name: Fail if the app did not boot
+        if: steps.boot.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Get-Content smoke.log -Tail 60
+          "::error::the packaged renderer did not boot — see smoke.json / smoke.log in the ClipForge-windows artefact"
+          exit 1
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
