@@ -95,6 +95,9 @@ Open it from the studio top bar (“TikTok check”); the marketing page lives a
    the body swapped for a real sentence when no words exist.
 4. Captions refuse to burn placeholders: with no recognised words the MP4 ships without burned text
    and the `.srt` says so, rather than printing dashes over the video.
+5. Whisper output that is only sound markers ("(music)", "[BLANK_AUDIO]", "♪") is treated as no
+   speech, and the studio falls back to energy scoring with a clear note — verified against the
+   bundled sample, which contains music rather than dialogue.
 
 ## Speed & stability notes
 

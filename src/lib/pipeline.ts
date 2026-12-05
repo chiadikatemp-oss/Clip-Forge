@@ -152,6 +152,8 @@ export type TranscribeResult = {
   language: string;
   /** full recognised text, when a real model ran */
   text?: string;
+  /** the model ran but found no speech (music, silence, noise) */
+  silent?: boolean;
 };
 
 /**
@@ -189,6 +191,11 @@ export async function transcribe(
         language: opts.language,
         onProgress: (p) => onProgress?.({ stage: "transcribe", pct: 20 + Math.round(p.pct * 0.6), note: p.note }),
       });
+      if (!res.speech) {
+        onProgress?.({ stage: "transcribe", pct: 84, note: "No clear speech found — scoring on audio energy" });
+        const words = energyWords(audio);
+        return { words, engine: "estimate", language: opts.language || "auto", silent: true };
+      }
       if (res.words.length >= 4) {
         const words = wordsFromPlain(
           res.words.map((w) => ({ start: w.start, end: w.end, text: w.text, speaker: "Speaker 1" })),
@@ -328,6 +335,13 @@ export async function analyseFile(opts: {
 
   const poster = await grabPoster(vid, clips[0]?.start ?? 0);
   onProgress?.({ stage: "done", pct: 100, note: `${clips.length} clips found` });
+  if (engine === "estimate") {
+    onProgress?.({
+      stage: "done",
+      pct: 99,
+      note: "No clear speech — clips are cut on audio energy. Titles and captions still work.",
+    });
+  }
   return { transcript: words, clips, decoded, engine, duration, width, height, poster, sourceUrl: url };
 }
 

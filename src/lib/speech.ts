@@ -22,6 +22,8 @@ export type SpeechResult = {
   /** seconds */
   ms: number;
   chunks: number;
+  /** false when whisper only heard music/noise (no captions should be burned) */
+  speech: boolean;
 };
 
 export type SpeechProgress = (p: { pct: number; note: string }) => void;
@@ -199,12 +201,18 @@ export async function transcribePcm(
     if (last && w.start < last.start) continue;
     dedup.push(w);
   }
+  // whisper emits sound markers like "(music)", "[BLANK_AUDIO]", "♪" — those are not words
+  const realWords = dedup.filter(
+    (w) => !/^[\[(*♪]/.test(w.text) && w.text.replace(/[^a-zA-Z0-9']/g, "").length > 0,
+  );
+  const speech = realWords.length >= 2;
   return {
-    words: dedup,
-    text: text.trim(),
+    words: speech ? realWords : [],
+    text: speech ? text.replace(/\s*[\[(*♪].*?[\])*♪]\s*/g, " ").trim() : "",
     language,
     ms: performance.now() - t0,
     chunks: windows.length,
+    speech,
   };
 }
 

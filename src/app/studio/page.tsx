@@ -500,6 +500,9 @@ export default function StudioPage() {
       });
       if (!out) return;
       adopt(out);
+      if (out.engine === "estimate" && !out.transcript.some((w) => /[a-zA-Z]/.test(w.text))) {
+        notify("No speech detected in this file — clips are cut on audio energy");
+      }
       if (briefText) setBrief(briefText);
       grabThumbs(out.clips, v);
     } catch (e: any) {
