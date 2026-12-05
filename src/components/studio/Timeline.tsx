@@ -16,6 +16,7 @@ export function Timeline({
   onRange,
   range,
   energy,
+  currentTime = 0,
 }: {
   duration: number;
   clips: Clip[];
@@ -25,6 +26,7 @@ export function Timeline({
   onRange?: (r: [number, number]) => void;
   range: [number, number];
   energy?: number[];
+  currentTime?: number;
 }) {
   const [zoom, setZoom] = useState(1);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -128,6 +130,14 @@ export function Timeline({
             )}
           </div>
 
+          {duration > 0 && (
+            <span
+              className="pointer-events-none absolute -bottom-1 top-0 z-20 w-px bg-[#ff6a4d]"
+              style={{ left: `${Math.min(100, Math.max(0, (currentTime / duration) * 100))}%` }}
+            >
+              <span className="absolute -left-1 -top-0.5 h-2 w-2 rounded-full bg-[#ff6a4d]" />
+            </span>
+          )}
           {/* clips lane */}
           <div className="relative mt-1 h-12">
             {clips

@@ -16,6 +16,7 @@ export function HeroUploader({ onDemo }: { onDemo?: () => void }) {
   const [link, setLink] = useState("");
   const [mode, setMode] = useState<"file" | "link">("file");
   const [err, setErr] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
 
   const accept = useCallback((f: File | null | undefined) => {
     if (!f) return;
@@ -34,10 +35,19 @@ export function HeroUploader({ onDemo }: { onDemo?: () => void }) {
     v.src = URL.createObjectURL(f);
   }, []);
 
-  const go = () => {
+  const go = async () => {
     if (mode === "link" && link.trim()) {
       setPending({ youtube: link.trim(), brief });
     } else if (file) {
+      if (remember) {
+        try {
+          const { putFile, fileKey } = await import("@/lib/filecache");
+          await putFile(fileKey(file), file);
+          localStorage.setItem("clipforge.remember", JSON.stringify({ key: fileKey(file), name: file.name }));
+        } catch {}
+      } else {
+        localStorage.removeItem("clipforge.remember");
+      }
       setPending({ file, brief });
     } else {
       setPending({ demo: true, brief });
@@ -131,6 +141,12 @@ export function HeroUploader({ onDemo }: { onDemo?: () => void }) {
         onChange={(e) => accept(e.target.files?.[0])}
       />
 
+      {file && (
+        <label className="mt-1.5 flex cursor-pointer items-center gap-2 rounded-lg px-1 text-[11.5px] text-[#5c5e66]">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          Remember this video on this device (so a refresh doesn&apos;t lose it)
+        </label>
+      )}
       {(file || mode === "link") && (
         <div className="mt-2 flex items-center gap-2 rounded-xl border border-black/10 bg-[#fbfaf7] px-3 py-2">
           <Sparkles size={14} className="text-[#4b4ef0]" />

@@ -36,6 +36,8 @@ function DemoThumb({ start, end }: { start: number; end: number }) {
   return <canvas ref={ref} className="h-full w-full object-cover" />;
 }
 
+const DEMO_SCORE_HINTS = 0;
+
 function scoreTone(s: number) {
   if (s >= 88) return { bg: "#c9f24d", fg: "#10120a" };
   if (s >= 76) return { bg: "#dff0b0", fg: "#3c4d09" };
@@ -192,6 +194,7 @@ export function ClipList({
             </div>
           ))}
         {ordered.map((c, i) => {
+          void DEMO_SCORE_HINTS;
           const active = c.id === selectedId;
           const tone = scoreTone(c.score);
           return (
@@ -218,6 +221,7 @@ export function ClipList({
                     return <span className="absolute inset-0 grid place-items-center text-white/25">▮</span>;
                   })()}
                   <span
+                    title={`${c.score}/100 — ${c.reason}`}
                     className="absolute bottom-0.5 left-0.5 rounded px-1 text-[9px] font-bold tabular-nums"
                     style={{ background: tone.bg, color: tone.fg }}
                   >

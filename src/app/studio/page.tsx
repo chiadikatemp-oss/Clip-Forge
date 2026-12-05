@@ -194,6 +194,7 @@ export default function StudioPage() {
   const [showYt, setShowYt] = useState(false);
   const [busyYt, setBusyYt] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [playhead, setPlayhead] = useState(0);
   const [hydrated, setHydrated] = useState(false);
 
   const analysis = useAnalysis();
@@ -245,6 +246,21 @@ export default function StudioPage() {
       sampleFlag = sp.get("sample") === "1";
     } catch {}
     const p = takePending();
+    const remembered = (() => {
+      try {
+        return JSON.parse(localStorage.getItem("clipforge.remember") || "null");
+      } catch {
+        return null;
+      }
+    })();
+    if (!p && remembered?.key) {
+      import("@/lib/filecache").then(async ({ getFile }) => {
+        const f = await getFile(remembered.key);
+        if (f) startFile(f, "");
+        else if (!localStorage.getItem("clipforge.lastSource")) startDemo("");
+      });
+      return;
+    }
     if (sampleFlag) {
       startSample(p?.brief || "");
       return;
@@ -410,7 +426,8 @@ export default function StudioPage() {
       const file = new File([blob], "sample-interview.mp4", { type: "video/mp4" });
       await startFile(file, briefText);
     } catch (e: any) {
-      notify(e?.message || "Could not load the sample");
+      // offline / first load: fall back to generating the same episode on-device
+      notify("Sample download unavailable — using the on-device episode");
       startDemo(briefText);
     }
   }
@@ -436,14 +453,14 @@ export default function StudioPage() {
     setJobs([]);
     setSelectedId(null);
     localStorage.setItem("clipforge.lastSource", "demo");
-    const out = await analysis.analyse({ demo: true, brief: briefText, clipLength: settings.clipLength });
-    if (!out) return;
-    adopt(out);
-    if (briefText) setBrief(briefText);
     try {
       const { getDemoAudio } = await import("@/lib/pipeline");
       setDecoded(await getDemoAudio());
     } catch {}
+    const out = await analysis.analyse({ demo: true, brief: briefText, clipLength: settings.clipLength });
+    if (!out) return;
+    adopt(out);
+    if (briefText) setBrief(briefText);
     void v;
   }
 
@@ -918,6 +935,7 @@ export default function StudioPage() {
                 brief={appliedBrief}
                 seekSignal={seek}
                 playing={playing}
+                onTime={(out) => setPlayhead((selected?.start || 0) + out)}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
@@ -963,6 +981,7 @@ export default function StudioPage() {
               onRange={(r) => setRange(r)}
               range={range}
               energy={decoded?.energy}
+              currentTime={playhead}
             />
           </div>
 
