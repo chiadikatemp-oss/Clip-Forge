@@ -188,6 +188,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 export async function renderWithCanvas(opts: {
   draw: (ctx: CanvasRenderingContext2D, t: number, w: number, h: number) => void;
   audioBuffer?: AudioBuffer | null;
+  /** when no decoded PCM is available, borrow the live element's audio track */
+  elementAudio?: HTMLVideoElement | null;
   /** output-time segment map; when present, audio is scheduled segment by segment */
   timeline?: { segments: { outStart: number; outEnd: number; srcStart: number; srcEnd: number }[] };
   clipStart: number;
@@ -239,6 +241,14 @@ export async function renderWithCanvas(opts: {
           audioSource = src;
         } catch {}
       }
+    } catch {}
+  }
+
+  if (!opts.audioBuffer && opts.elementAudio) {
+    try {
+      const el: any = opts.elementAudio;
+      const streamIn = el.captureStream ? el.captureStream() : el.mozCaptureStream ? el.mozCaptureStream() : null;
+      streamIn?.getAudioTracks?.().forEach((tr: MediaStreamTrack) => stream.addTrack(tr));
     } catch {}
   }
 

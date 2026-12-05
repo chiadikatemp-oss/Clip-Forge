@@ -143,11 +143,17 @@ export function Player({
       srcRef.current?.stop();
     } catch {}
     srcRef.current = null;
+    if (video) video.muted = true;
   }
 
   /** schedule the decoded audio for every segment from `at` (output seconds) */
   function startAudio(at: number) {
     if (muted) return;
+    if (!decoded && video) {
+      // no decoded PCM (very large file): use the element's own audio track
+      video.muted = false;
+      return;
+    }
     const segments = tl.segments.filter((s) => s.outEnd > at + 0.01);
     if (decoded) {
       try {
@@ -235,7 +241,7 @@ export function Player({
       startAudio(at);
       if (video) {
         try {
-          video.muted = true;
+          video.muted = !!decoded;
           video.currentTime = srcAt(at);
           video.play().catch(() => {});
         } catch {}

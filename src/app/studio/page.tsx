@@ -357,6 +357,10 @@ export default function StudioPage() {
     setSelectedId(null);
     setDecoded(null);
     localStorage.setItem("clipforge.lastSource", "upload");
+    const bigFile = file.size > 120 * 1024 * 1024 || (next.duration || 0) > 1500;
+    if (bigFile) {
+      notify("Large file: using the player's own audio track (no full PCM decode)");
+    }
     try {
       const out = await analysis.analyse({
         demo: false,
@@ -596,6 +600,7 @@ export default function StudioPage() {
               drawStage(ctx, video, t, clip, layout, w / out.w, sTime);
             },
             audioBuffer: decoded?.buffer || null,
+            elementAudio: decoded ? null : video,
             timeline: tl,
             clipStart: 0,
             clipEnd: tl.duration,
