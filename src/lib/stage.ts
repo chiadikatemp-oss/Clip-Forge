@@ -126,17 +126,44 @@ export function drawStage(
   if (layout.logo) drawLogo(ctx, W, H, layout.logo, scale);
 
   if (layout.safeZones) {
-    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    const x0 = 48 * scale;
+    const y0 = 108 * scale;
+    const x1 = W - 48 * scale;
+    const y1 = H - (layout.aspect === "9:16" ? 460 : 220) * scale;
+    ctx.strokeStyle = "rgba(255,255,255,0.32)";
     ctx.setLineDash([10 * scale, 8 * scale]);
     ctx.lineWidth = 1.6 * scale;
-    ctx.strokeRect(48 * scale, 140 * scale, W - 96 * scale, H - 420 * scale);
-    ctx.fillStyle = "rgba(255,255,255,0.55)";
-    ctx.font = `600 ${Math.round(11 * scale)}px Inter, sans-serif`;
-    ctx.fillText("SAFE ZONE — keep text & faces here", 58 * scale, 132 * scale);
-    // platform chrome mock
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setLineDash([]);
-    ctx.fillStyle = "rgba(255,255,255,0.08)";
-    ctx.fillRect(0, H - 250 * scale, W, 250 * scale);
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.font = `600 ${Math.round(11 * scale)}px Inter, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.fillText("SAFE ZONE — text and faces stay inside", x0 + 10 * scale, y0 - 10 * scale);
+
+    // TikTok's bottom caption block + sound row
+    const capH = H - y1;
+    ctx.fillStyle = "rgba(0,0,0,0.28)";
+    ctx.fillRect(0, y1, W, capH);
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    ctx.font = `700 ${Math.round(13 * scale)}px Inter, sans-serif`;
+    ctx.fillText("@yourhandle", 44 * scale, y1 + 46 * scale);
+    ctx.fillStyle = "rgba(255,255,255,0.42)";
+    ctx.font = `500 ${Math.round(12 * scale)}px Inter, sans-serif`;
+    ctx.fillText("caption and hashtags sit here · #fyp #tiktok", 44 * scale, y1 + 74 * scale);
+    ctx.fillText("♫ original sound - yourhandle", 44 * scale, y1 + 100 * scale);
+
+    // right-hand action rail (like / comment / share / bookmark)
+    const railX = W - 46 * scale;
+    for (let i = 0; i < 4; i++) {
+      const cy = H * 0.56 + i * 74 * scale;
+      ctx.beginPath();
+      ctx.fillStyle = "rgba(255,255,255,0.12)";
+      ctx.arc(railX, cy, 20 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.lineWidth = 1.4 * scale;
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }

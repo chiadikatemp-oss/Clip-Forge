@@ -45,6 +45,12 @@ export type StudioSettings = {
   customPrompt: string;
   /** "fast" = MediaRecorder MP4 straight away, "precise" = ffmpeg.wasm H.264 */
   engine: "fast" | "precise";
+  /** zero flagged words and drop a 1 kHz tone over them (TikTok checker) */
+  bleep: boolean;
+  /** flash a 1.5 s "explicit language removed" card while bleeping */
+  bleepCard: boolean;
+  /** time ranges (in the source video) that are muted in every export */
+  bleeps: { start: number; end: number }[];
 };
 
 export const DEFAULT_SETTINGS: StudioSettings = {
@@ -61,6 +67,9 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   clipLength: 30,
   customPrompt: "",
   engine: "fast",
+  bleep: true,
+  bleepCard: true,
+  bleeps: [],
 };
 
 export type Usage = {

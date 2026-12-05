@@ -10,6 +10,7 @@ const PATHS = [
   "/examples",
   "/pricing",
   "/download",
+  "/tiktok-community-guidelines-checker",
   "/podcast-clip-maker",
   "/youtube-to-shorts",
   "/ai-clipping-for-clippers",

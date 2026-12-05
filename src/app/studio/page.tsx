@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
   Info,
   Clock,
+  ShieldCheck,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { Player } from "@/components/studio/Player";
@@ -34,6 +35,7 @@ import { ClipList } from "@/components/studio/ClipList";
 import { Inspector } from "@/components/studio/Inspector";
 import { Timeline } from "@/components/studio/Timeline";
 import { ExportPanel, type ExportJob } from "@/components/studio/ExportPanel";
+import { PolicyPanel } from "@/components/studio/PolicyPanel";
 import { useAnalysis } from "@/lib/useAnalysis";
 import { useStudio, DEFAULT_SETTINGS, type StudioSettings } from "@/lib/store";
 import { takePending } from "@/lib/pending";
@@ -42,6 +44,7 @@ import type { Clip, TranscriptWord } from "@/lib/types";
 import type { StageLayout } from "@/lib/stage";
 import { DEMO } from "@/lib/demo";
 import { sentences, scoreClips, toSrt } from "@/lib/transcript";
+import { buildTimeline, toOutput } from "@/lib/timeline";
 import { buildAss, buildEDL, buildFCPXML, download, renderWithCanvas, renderWithFFmpeg } from "@/lib/export";
 import { fmtBytes, fmtDuration, fmtTime, slug } from "@/lib/format";
 import {
@@ -196,11 +199,12 @@ export default function StudioPage() {
   const [engine, setEngine] = useState("");
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [showExport, setShowExport] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
+  const [showPolicy, setShowPolicy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [seek, setSeek] = useState<{ t: number; n: number } | null>(null);
   const [drawer, setDrawer] = useState<"clips" | "edit" | null>(null);
   const [yt, setYt] = useState<{ title: string; author?: string; thumb?: string; id?: string | null } | null>(null);
+  const [showHelp, setShowHelp] = useState(false);
   const [showYt, setShowYt] = useState(false);
   const [busyYt, setBusyYt] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -589,6 +593,34 @@ export default function StudioPage() {
   }
 
   /* ---------------------------------------------------- export */
+  /** source-time spans of muted words for one clip, mapped onto the output timeline */
+  function bleepsFor(clip: Clip) {
+    if (!settings.bleep || !settings.bleeps.length) return [];
+    const hit = settings.bleeps.filter((b) => b.end > clip.start && b.start < clip.end);
+    if (!hit.length) return [];
+    const tl = buildTimeline(clip, { fillerCut: settings.fillerCut, hookTeaser: settings.hookTeaser });
+    const out: { outStart: number; outEnd: number }[] = [];
+    for (const b of hit) {
+      const a = toOutput(tl, Math.max(b.start, clip.start));
+      const z = toOutput(tl, Math.min(b.end, clip.end));
+      if (a != null && z != null && z > a) out.push({ outStart: a, outEnd: z });
+    }
+    return out;
+  }
+
+  /** preview-time bleeps (output seconds) for the player overlay */
+  const previewBleeps = useMemo(
+    () => (selected ? bleepsFor(selected) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selected, settings.bleep, settings.bleeps, settings.fillerCut, settings.hookTeaser],
+  );
+
+  function addBleeps(clipId: string, spans: { start: number; end: number }[]) {
+    if (!spans.length) return;
+    setSettings({ bleeps: [...settings.bleeps, ...spans].sort((a, b) => a.start - b.start) });
+    void clipId;
+  }
+
   async function exportClips(which: Clip[]) {
     if (!which.length) return notify("Nothing to export");
     if (!pro && which.length > 1) {
@@ -624,7 +656,7 @@ export default function StudioPage() {
       ]);
       const patch = (p: Partial<ExportJob>) =>
         setJobs((j) => j.map((x) => (x.id === id ? { ...x, ...p } : x)));
-      const { buildTimeline, toSource } = await import("@/lib/timeline");
+      const { toSource } = await import("@/lib/timeline");
       const tl = buildTimeline(clip, { fillerCut: settings.fillerCut, hookTeaser: settings.hookTeaser });
 
       try {
@@ -650,6 +682,7 @@ export default function StudioPage() {
             aspect: settings.aspect,
             captionAss: shifted,
             loudAudio: settings.loudAudio,
+            bleeps: bleepsFor(clip),
             onProgress: (p) => patch({ pct: Math.max(4, p.pct), note: p.note || "Encoding…" }),
           });
           patch({ engine: "ffmpeg" });
@@ -675,6 +708,7 @@ export default function StudioPage() {
             },
             audioBuffer: decoded?.buffer || null,
             elementAudio: decoded ? null : video,
+            bleeps: bleepsFor(clip),
             timeline: tl,
             clipStart: 0,
             clipEnd: tl.duration,
@@ -699,6 +733,7 @@ export default function StudioPage() {
             clipStart: 0,
             clipEnd: tl.duration,
             aspect: settings.aspect,
+            bleeps: bleepsFor(clip),
             onProgress: (p) => patch({ pct: 4 + p.pct * 0.92, note: "Rendering demo frames + audio…" }),
           });
           finishJob(patch, r);
@@ -940,6 +975,13 @@ export default function StudioPage() {
             <SlidersHorizontal size={16} />
           </button>
           <button
+            onClick={() => setShowPolicy(true)}
+            className="btn flex items-center gap-1.5 rounded-lg border border-[#fe2c55]/35 bg-[#fe2c55]/10 px-2 py-1.5 text-[11.5px] font-semibold text-[#ff7f9b] hover:bg-[#fe2c55]/20"
+            title="TikTok community guidelines checker"
+          >
+            <ShieldCheck size={14} /> <span className="hidden sm:inline">TikTok check</span>
+          </button>
+          <button
             onClick={() => setShowHelp(true)}
             className="btn btn-icon text-white/50 hover:bg-white/10"
             title="Shortcuts & help"
@@ -990,6 +1032,8 @@ export default function StudioPage() {
                 brief={appliedBrief}
                 seekSignal={seek}
                 playing={playing}
+                bleeps={settings.bleep ? previewBleeps : []}
+                bleepCard={settings.bleepCard}
                 onTime={(out) => setPlayhead((selected?.start || 0) + out)}
               />
             ) : (
@@ -1164,6 +1208,27 @@ export default function StudioPage() {
         </div>
       )}
 
+      {showPolicy && (
+        <PolicyPanel
+          clips={clips}
+          settings={settings}
+          selected={selected}
+          onClose={() => setShowPolicy(false)}
+          onSelect={(id) => {
+            setSelectedId(id);
+            setShowPolicy(false);
+          }}
+          onBleep={addBleeps}
+          onBleepAll={(spans) => setSettings({ bleeps: spans })}
+          onTrim={(id, start, end) => updateClip(id, { start, end })}
+          onOpenSettings={() => {
+            setDrawer("edit");
+            setShowPolicy(false);
+            notify("Safe zone → Captions tab · captions → Captions tab");
+          }}
+          notify={notify}
+        />
+      )}
       {showHelp && <HelpSheet onClose={() => setShowHelp(false)} onDemo={() => { setShowHelp(false); startDemo(); }} onUpload={() => { setShowHelp(false); fileInput.current?.click(); }} />}
 
       {toast && (

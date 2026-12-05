@@ -118,6 +118,13 @@ export default function Home() {
                 <div className="mt-0.5 text-[12.5px] text-[#6d6f78]">
                   Installer or portable build · works offline · nothing uploaded · unsigned (SmartScreen → More info → Run anyway)
                 </div>
+                <div className="mt-1 text-[12px] text-[#6d6f78]">
+                  Now with the{" "}
+                  <Link href="/tiktok-community-guidelines-checker" className="font-semibold underline decoration-2 underline-offset-2">
+                    TikTok community-guidelines checker
+                  </Link>{" "}
+                  built in.
+                </div>
               </div>
             </div>
             <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#c9f24d] px-3.5 py-2 text-[12.5px] font-semibold text-[#10120a] transition group-hover:gap-2.5">

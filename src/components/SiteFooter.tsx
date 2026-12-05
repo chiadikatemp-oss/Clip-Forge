@@ -7,6 +7,7 @@ const COLS: { title: string; links: { href: string; label: string }[] }[] = [
     links: [
       { href: "/studio", label: "Open studio" },
       { href: "/download", label: "Download the .exe" },
+      { href: "/tiktok-community-guidelines-checker", label: "TikTok guidelines checker" },
       { href: "/examples", label: "Examples" },
       { href: "/pricing", label: "Pricing" },
       { href: "/#features", label: "Features" },

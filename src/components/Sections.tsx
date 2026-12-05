@@ -15,6 +15,7 @@ import {
   MonitorUp,
   Palette,
   Scissors,
+  ShieldCheck,
   Sparkles,
   Timer,
   Wand2,
@@ -213,6 +214,12 @@ const FEATURES = [
     title: "Premiere / DaVinci XML & loud audio",
     body: "Automatically levels quiet podcast audio to short-form loudness, and exports FCPXML timelines linked straight to your local recording.",
     tag: "free",
+  },
+  {
+    icon: ShieldCheck,
+    title: "TikTok guidelines checker",
+    body: "Every clip gets a 0–100 posting-risk score: swearing, harassment, regulated goods, health claims, copyright cues, AI labels and ad disclosure — with one-click bleeping and a ready-to-paste post kit.",
+    tag: "new",
   },
   {
     icon: Lock,

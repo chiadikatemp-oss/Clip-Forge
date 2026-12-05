@@ -438,6 +438,16 @@ async function runSmokeTest() {
     if (saved.path && fs.existsSync(saved.path)) await fsp.unlink(saved.path);
 
     verdict.checks.sample = fs.existsSync(path.join(__dirname, "..", "out/samples/sample-interview.mp4"));
+    verdict.checks.chunker = await mainWindow.webContents.executeJavaScript(
+      `[...document.querySelectorAll("script[src]")].some((s) => s.src.includes("/_next/static/chunks/"))`,
+    );
+    // the guidelines checker page must exist in the export and hydrate
+    await mainWindow.loadURL(appUrl("/tiktok-community-guidelines-checker/"));
+    await sleep(2000);
+    const policy = await mainWindow.webContents.executeJavaScript(
+      `({ text: document.body.innerText.length, tiktok: /tiktok/i.test(document.body.innerText), rules: /community guidelines/i.test(document.body.innerText) })`,
+    );
+    verdict.checks.policyPage = { ...policy, ok: policy.text > 800 && policy.tiktok && policy.rules };
     verdict.info = {
       version: app.getVersion(),
       electron: process.versions.electron,
@@ -446,7 +456,15 @@ async function runSmokeTest() {
       exportsDir: downloadsDir(),
     };
     const c = verdict.checks;
-    verdict.ok = !!(c.pageOk && c.ffmpegFiles && c.preload && c.save.ok && c.save.exists && c.sample);
+    verdict.ok = !!(
+      c.pageOk &&
+      c.ffmpegFiles &&
+      c.preload &&
+      c.save.ok &&
+      c.save.exists &&
+      c.sample &&
+      c.policyPage.ok
+    );
   } catch (err) {
     verdict.error = String(err && err.stack ? err.stack : err);
   }

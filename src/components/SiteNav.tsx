@@ -25,6 +25,7 @@ const LINKS = [
     ],
   },
   { label: "Pricing", href: "/pricing" },
+  { label: "TikTok check", href: "/tiktok-community-guidelines-checker" },
   { label: "Download", href: "/download" },
   { label: "Support", href: "/support" },
 ];

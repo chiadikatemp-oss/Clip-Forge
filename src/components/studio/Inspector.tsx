@@ -358,6 +358,38 @@ export function Inspector({
               checked={settings.loudAudio}
               onChange={(v) => setSettings({ loudAudio: v })}
             />
+            <Toggle
+              label="Bleep flagged words"
+              hint="TikTok check → Bleep: 1 kHz tone over swearing"
+              checked={settings.bleep}
+              onChange={(v) => setSettings({ bleep: v })}
+            />
+            {settings.bleep && (
+              <Toggle
+                label="“Explicit removed” card"
+                hint="Shows on screen while the tone plays"
+                checked={settings.bleepCard}
+                onChange={(v) => setSettings({ bleepCard: v })}
+              />
+            )}
+            {settings.bleeps.length > 0 && (
+              <div className="rounded-xl border border-[#ffd166]/25 bg-[#ffd166]/8 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-[#ffd166]">
+                    {settings.bleeps.length} bleeped word{settings.bleeps.length === 1 ? "" : "s"}
+                  </span>
+                  <button
+                    onClick={() => setSettings({ bleeps: [] })}
+                    className="text-[10px] text-white/45 underline-offset-2 hover:text-white hover:underline"
+                  >
+                    clear all
+                  </button>
+                </div>
+                <div className="mt-1 text-[10px] text-white/45">
+                  Muted in every export and in the preview. {clip.words.filter((w) => settings.bleeps.some((b) => b.start <= w.start && b.end >= w.end)).length} in this clip.
+                </div>
+              </div>
+            )}
             <div className="rounded-xl border border-white/8 bg-white/[0.03] p-2.5">
               <Label>Target clip length</Label>
               <input

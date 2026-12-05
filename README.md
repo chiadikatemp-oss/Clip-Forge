@@ -51,8 +51,28 @@ page, the examples page and the studio itself — no media files are downloaded 
 ## Pages
 
 `/` landing · `/studio` clipping studio · `/examples` · `/pricing` · `/podcast-clip-maker` ·
-`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/download` · `/about` · `/opus-clip-alternative` ·
+`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/download` · `/tiktok-community-guidelines-checker` · `/about` ·
+`/opus-clip-alternative` ·
 `/how-to-turn-long-videos-into-shorts` · `/support` · `/legal/privacy` · `/legal/terms`
+
+## TikTok checker
+
+Every clip is scored 0–100 for posting risk by a local rule engine
+(`src/lib/tiktok.ts`): profanity and slurs, harassment, threats, sexual content, drugs/alcohol/
+weapons, health and money promises, misinformation topics, gambling, copyright cues (named tracks,
+off-platform promo), AI-label and paid-partnership prompts, plus reach checks (clip length, captions
+off, safe zones off, ALL-CAPS titles, re-uploaded watermarks). Findings quote the rule they come
+from and offer a fix:
+
+- **Bleep** — the flagged word is muted and replaced with a 1 kHz tone, wired into the preview
+  (`Player.tsx`) and into both export engines (`renderWithCanvas`, `renderWithFFmpeg`).
+- **Cut** — trims the clip before the offending sentence, keeping at least 4 s.
+- **Post kit** — caption with censored body, hashtags and the right disclosure line.
+
+Open it from the studio top bar (“TikTok check”), and see the marketing page at
+`/tiktok-community-guidelines-checker` (linked from the nav, footer and landing page). It is a
+heuristic pre-flight, not TikTok's classifier — the UI says so, and links to the current Community
+Guidelines.
 
 ## Trying it without footage
 

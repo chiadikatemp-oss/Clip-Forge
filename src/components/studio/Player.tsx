@@ -21,6 +21,10 @@ type Props = {
   playing?: boolean;
   words: TranscriptWord[];
   brief?: string;
+  /** output-time ranges where the audio is bleeped (TikTok checker) */
+  bleeps?: { outStart: number; outEnd: number }[];
+  /** flash the "explicit language removed" card during a bleep */
+  bleepCard?: boolean;
 };
 
 export function Player({
@@ -35,6 +39,8 @@ export function Player({
   brief,
   seekSignal,
   playing: externalPlaying,
+  bleeps = [],
+  bleepCard = true,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const acRef = useRef<AudioContext | null>(null);
@@ -167,15 +173,45 @@ export function Player({
           g.connect(ac.destination);
           const node = ac.createBufferSource();
           node.buffer = decoded;
-          node.connect(g);
           const offsetInSeg = Math.max(0, at - s.outStart);
           const srcStart = s.srcStart + offsetInSeg;
           const dur = s.srcEnd - srcStart;
           if (dur <= 0.02) return;
+          // flagged words: duck this span and drop a tone on top of it
+          const spans = bleeps
+            .map((b) => ({
+              a: Math.max(0, b.outStart - s.outStart),
+              b: Math.min(s.outEnd - s.outStart, b.outEnd - s.outStart),
+            }))
+            .filter((b) => b.b - b.a > 0.02);
+          if (spans.length) {
+            const duck = ac.createGain();
+            duck.gain.value = 1;
+            for (const sp of spans) {
+              duck.gain.setValueAtTime(0.02, now + (s.outStart - at) + sp.a);
+              duck.gain.setValueAtTime(0.02, now + (s.outStart - at) + sp.b);
+              duck.gain.setValueAtTime(1, now + (s.outStart - at) + sp.b + 0.01);
+            }
+            node.connect(duck).connect(g);
+          } else {
+            node.connect(g);
+          }
           try {
             node.start(now + (s.outStart - at), srcStart, dur);
             srcRef.current = node;
           } catch {}
+          for (const sp of spans) {
+            const osc = ac.createOscillator();
+            const og = ac.createGain();
+            osc.type = "square";
+            osc.frequency.value = 1000;
+            og.gain.value = 0.1;
+            osc.connect(og).connect(ac.destination);
+            try {
+              osc.start(now + (s.outStart - at) + sp.a);
+              osc.stop(now + (s.outStart - at) + sp.b + 0.01);
+            } catch {}
+          }
         });
         return;
       } catch {}
@@ -301,6 +337,12 @@ export function Player({
             <Sparkles size={9} /> score {clip.score}
           </Badge>
         </div>
+
+        {bleepCard && bleeps.some((b) => t >= b.outStart - 0.02 && t <= b.outEnd + 0.02) && (
+          <div className="pointer-events-none absolute bottom-16 left-1/2 z-10 -translate-x-1/2 rounded-md bg-black/80 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#ffd166]">
+            explicit language removed
+          </div>
+        )}
 
         <div className="absolute right-4 top-4 flex items-center gap-1.5">
           <button

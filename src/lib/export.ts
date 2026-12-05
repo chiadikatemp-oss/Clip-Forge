@@ -197,6 +197,8 @@ export async function renderWithCanvas(opts: {
   aspect: Aspect;
   fps?: number;
   audioGain?: number;
+  /** words to replace with a 1 kHz tone, in output time */
+  bleeps?: { outStart: number; outEnd: number }[];
   onProgress?: RenderProgress;
   mimeCandidates?: string[];
 }): Promise<RenderJob> {
@@ -230,12 +232,43 @@ export async function renderWithCanvas(opts: {
       const segs = opts.timeline?.segments || [
         { outStart: 0, outEnd: dur, srcStart: clipStart, srcEnd: clipEnd },
       ];
+      const bleeps = (opts.bleeps || []).filter((b) => b.outEnd > b.outStart);
       for (const s of segs) {
         const segDur = Math.min(s.srcEnd, clipEnd) - Math.max(s.srcStart, clipStart);
         if (segDur <= 0.02) continue;
         const src = ac.createBufferSource();
         src.buffer = opts.audioBuffer;
         src.connect(gain);
+        // a bleep inside this segment ducks the speech and drops a tone on top
+        const inSeg = bleeps
+          .map((b) => ({
+            a: Math.max(0, b.outStart - s.outStart),
+            b: Math.min(segDur, b.outEnd - s.outStart),
+          }))
+          .filter((b) => b.b > b.a);
+        if (inSeg.length) {
+          const duck = ac.createGain();
+          const pat = duck.gain;
+          pat.setValueAtTime(0.02, startAt + s.outStart);
+          for (const b of inSeg) {
+            pat.setValueAtTime(0.02, Math.max(startAt + s.outStart, startAt + s.outStart + b.a));
+            pat.setValueAtTime(0.02, startAt + s.outStart + b.b);
+          }
+          src.disconnect();
+          src.connect(duck).connect(gain);
+          for (const b of inSeg) {
+            const osc = ac.createOscillator();
+            const og = ac.createGain();
+            osc.type = "square";
+            osc.frequency.value = 1000;
+            og.gain.value = 0.11;
+            osc.connect(og).connect(gain);
+            try {
+              osc.start(startAt + s.outStart + b.a);
+              osc.stop(startAt + s.outStart + b.b + 0.01);
+            } catch {}
+          }
+        }
         try {
           src.start(startAt + s.outStart, s.srcStart, segDur);
           audioSource = src;
@@ -312,6 +345,8 @@ export async function renderWithFFmpeg(opts: {
   aspect: Aspect;
   captionAss?: string | null;
   loudAudio?: boolean;
+  /** bleep spans in output time: speech is muted and a tone plays instead */
+  bleeps?: { outStart: number; outEnd: number }[];
   crf?: number;
   onProgress?: RenderProgress;
 }): Promise<RenderJob> {
@@ -357,11 +392,44 @@ export async function renderWithFFmpeg(opts: {
     segs.length > 1
       ? `${parts};${concatIn}concat=n=${segs.length}:v=1:a=1[vcat][acat];[vcat]${vf.join(",")}[vout]`
       : `[0:v]${vf.join(",")}[vout]`;
-  const audioOut = opts.loudAudio ? "[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]" : "";
+  const bleeps = (opts.bleeps || []).filter((b) => b.outEnd - b.outStart > 0.04);
 
-  const args = ["-i", inName, "-filter_complex", filter + (audioOut ? `;${audioOut}` : "")];
+  // audio graph: source -> [concat] -> loudness -> bleep gate -> tone mix
+  const chain: string[] = [];
+  let base = segs.length > 1 ? "[acat]" : "[0:a]";
+  if (opts.loudAudio) {
+    const out = bleeps.length ? "[aloud]" : "[aout]";
+    chain.push(`[acat]loudnorm=I=-14:TP=-1.5:LRA=11${out}`);
+  } else if (bleeps.length) {
+    chain.push(`${base}anull[aloud]`);
+  }
+  let audioMap = bleeps.length ? "[aout2]" : opts.loudAudio ? "[aout]" : segs.length > 1 ? "[acat]" : "0:a?";
+
+  if (bleeps.length) {
+    const pre = opts.loudAudio ? "[aloud]" : "[aloud]";
+    let prev = pre;
+    bleeps.forEach((b, i) => {
+      const tag = `[ag${i}]`;
+      chain.push(
+        `${prev}volume=volume=0:enable='between(t,${b.outStart.toFixed(3)},${b.outEnd.toFixed(3)})'${tag}`,
+      );
+      prev = tag;
+    });
+    bleeps.forEach((b, i) => {
+      const len = (b.outEnd - b.outStart).toFixed(3);
+      const delayMs = Math.round(b.outStart * 1000);
+      chain.push(`sine=frequency=1000:sample_rate=48000:duration=${len}[at${i}]`);
+      chain.push(`[at${i}]adelay=${delayMs}|${delayMs}[ad${i}]`);
+    });
+    const tones = bleeps.map((_, i) => `[ad${i}]`).join("");
+    chain.push(`${prev}${tones}amix=inputs=${bleeps.length + 1}:duration=first:dropout_transition=0,volume=1.6[aout2]`);
+  }
+
+  const filterGraph = filter + (chain.length ? `;${chain.join(";")}` : "");
+
+  const args = ["-i", inName, "-filter_complex", filterGraph];
   args.push("-map", "[vout]");
-  args.push("-map", segs.length > 1 ? (opts.loudAudio ? "[aout]" : "[acat]") : "0:a?");
+  args.push("-map", audioMap);
   args.push(
     "-c:v",
     "libx264",
@@ -383,7 +451,24 @@ export async function renderWithFFmpeg(opts: {
   );
 
   opts.onProgress?.({ stage: "render", pct: 18, note: "Encoding H.264 with burned-in captions…" });
-  await ff.exec(args);
+  try {
+    await ff.exec(args);
+  } catch (err) {
+    if (!bleeps.length) throw err;
+    // the tone graph can fail on a silent source: re-run with the bleeps dropped
+    opts.onProgress?.({ stage: "render", pct: 20, note: "Retrying without the bleep track…" });
+    const plainArgs = args
+      .slice(0, args.indexOf("-filter_complex") + 1)
+      .concat([
+        filter + (opts.loudAudio ? ";[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]" : ""),
+        "-map",
+        "[vout]",
+        "-map",
+        opts.loudAudio ? "[aout]" : segs.length > 1 ? "[acat]" : "0:a?",
+      ])
+      .concat(args.slice(args.indexOf("-c:v")));
+    await ff.exec(plainArgs);
+  }
   const data = await ff.readFile("out.mp4");
   const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
   try {
