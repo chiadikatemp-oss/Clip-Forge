@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import threading
 import time
 import uuid
@@ -49,7 +50,7 @@ from source_loader import (
 )
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 DEFAULT_BRAND = {
     "name": "ClipForge",
     "font_family": "Arial Black",
