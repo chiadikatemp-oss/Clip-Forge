@@ -28,8 +28,10 @@ jobs:
         run: |
           if (Test-Path test-results.txt) {
             $lines = Get-Content test-results.txt
-            $tail = ($lines | Select-Object -Last 100) -join '%0A'
-            "::error::Windows test failure log:%0A$tail"
+            $failures = $lines | Where-Object { $_ -match '^(FAIL|ERROR):' }
+            foreach ($failure in $failures) { "::error::$failure" }
+            $tail = ($lines | Select-Object -Last 25) -join '%0A'
+            "::error::Windows test failure tail:%0A$tail"
           }
       - name: Upload test results
         if: always()
