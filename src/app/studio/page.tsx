@@ -37,6 +37,7 @@ import { Timeline } from "@/components/studio/Timeline";
 import { ExportPanel, type ExportJob } from "@/components/studio/ExportPanel";
 import { PolicyPanel } from "@/components/studio/PolicyPanel";
 import { derivePolicy, evaluate, scanLink, type LinkScan, type Verdict } from "@/lib/tiktok-official";
+import { POLICY_RULES } from "@/lib/tiktok";
 import { useAnalysis } from "@/lib/useAnalysis";
 import { useStudio, DEFAULT_SETTINGS, type StudioSettings } from "@/lib/store";
 import { takePending } from "@/lib/pending";
@@ -205,7 +206,13 @@ export default function StudioPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [seek, setSeek] = useState<{ t: number; n: number } | null>(null);
   const [drawer, setDrawer] = useState<"clips" | "edit" | null>(null);
-  const [yt, setYt] = useState<{ title: string; author?: string; thumb?: string; id?: string | null } | null>(null);
+  const [yt, setYt] = useState<{
+    title: string;
+    author?: string;
+    thumb?: string;
+    id?: string | null;
+    url?: string;
+  } | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [showYt, setShowYt] = useState(false);
   const [busyYt, setBusyYt] = useState(false);
@@ -1005,6 +1012,7 @@ export default function StudioPage() {
     return (
       <YoutubeWorkspace
         yt={yt}
+        url={yt.url || ""}
         busy={busyYt}
         onClose={() => {
           setShowYt(false);
@@ -1604,17 +1612,35 @@ function StudioDrop({
 
 function YoutubeWorkspace({
   yt,
+  url,
   busy,
   onClose,
   onAttach,
   onDemo,
 }: {
-  yt: { title: string; author?: string; thumb?: string; id?: string | null };
+  yt: { title: string; author?: string; thumb?: string; id?: string | null; url?: string };
+  url: string;
   busy?: boolean;
   onClose: () => void;
   onAttach: () => void;
   onDemo: () => void;
 }) {
+  const [scan, setScan] = useState<LinkScan | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (!url) return;
+    scanLink(url).then((r) => live && setScan(r));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  const tone = !scan
+    ? "border-white/10 bg-white/[0.03] text-white/50"
+    : scan.blocked
+      ? "border-[#ff6a4d]/40 bg-[#ff6a4d]/10 text-[#ffb9ab]"
+      : scan.level === "review"
+        ? "border-[#ffd166]/35 bg-[#ffd166]/10 text-[#ffe0a3]"
+        : "border-[#3ee6b0]/30 bg-[#3ee6b0]/10 text-[#8ff5d3]";
   return (
     <div className="min-h-screen bg-[#0e0f13] text-white">
       <header className="flex h-[54px] items-center gap-3 border-b border-white/8 bg-[#111319] px-4">
@@ -1682,7 +1708,32 @@ function YoutubeWorkspace({
               </div>
             ))}
           </div>
-          <div className="mt-5 rounded-xl border border-white/8 bg-white/[0.03] p-3 text-[10.5px] leading-relaxed text-white/40">
+          <div className={`mt-5 rounded-xl border p-3 text-[11px] leading-relaxed ${tone}`}>
+            <div className="flex items-center gap-1.5 font-semibold">
+              <ShieldCheck size={12} />
+              {!scan
+                ? "Checking this link against TikTok's guidelines…"
+                : scan.blocked
+                  ? "Guideline risk found in this link's metadata"
+                  : scan.level === "review"
+                    ? "Worth a look before you publish"
+                    : "No guideline flags in the link metadata"}
+            </div>
+            {scan?.findings.length ? (
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {scan.findings.map((f) => (
+                  <span key={f.id} className="rounded bg-black/25 px-1.5 py-0.5 text-[10px]">
+                    {tiktokRuleName(f.rule)}: {f.hits.join(", ")}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <div className="mt-1 text-[10.5px] opacity-70">
+              {scan?.error || scan?.note || "The full check runs word by word once the file is attached."}
+            </div>
+          </div>
+
+          <div className="mt-2 rounded-xl border border-white/8 bg-white/[0.03] p-3 text-[10.5px] leading-relaxed text-white/40">
             Only clip videos you own or have permission to repurpose. Link analysis uses the public oEmbed endpoint; no
             video bytes are fetched.
           </div>
@@ -1690,6 +1741,10 @@ function YoutubeWorkspace({
       </div>
     </div>
   );
+}
+
+function tiktokRuleName(rule: string) {
+  return POLICY_RULES[rule as keyof typeof POLICY_RULES]?.name || rule;
 }
 
 function BootScreen() {
