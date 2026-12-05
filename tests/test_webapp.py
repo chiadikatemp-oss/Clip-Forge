@@ -18,6 +18,12 @@ class ImmediateThread:
     def start(self):
         self.target(*self.args, **self.kwargs)
 
+    def join(self, timeout=None):
+        return None
+
+    def is_alive(self):
+        return False
+
 
 class WebWorkspaceTests(unittest.TestCase):
     def setUp(self):
