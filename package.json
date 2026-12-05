@@ -1,13 +1,19 @@
 {
-  "name": "clipforge-web",
+  "name": "clipforge",
   "version": "1.0.0",
   "private": true,
-  "description": "ClipForge — free AI clip maker. Turn long videos into vertical, captioned shorts, rendered locally in the browser.",
+  "description": "ClipForge \u2014 free AI clipping that runs on your own machine. Turn long videos into vertical, captioned shorts.",
   "scripts": {
     "dev": "next dev -H 0.0.0.0 -p 3000",
     "build": "next build",
     "start": "next start -H 0.0.0.0 -p 3000",
-    "lint": "next lint"
+    "lint": "next lint",
+    "export": "next build",
+    "desktop": "cross-env CLIPFORGE_DEV_URL=http://127.0.0.1:3000 electron .",
+    "desktop:dev": "concurrently -k \"next dev -p 3000\" \"wait-on http://127.0.0.1:3000 && cross-env CLIPFORGE_DEV_URL=http://127.0.0.1:3000 electron .\"",
+    "dist:win": "next build && electron-builder --win nsis portable --x64 --publish never",
+    "dist:mac": "next build && electron-builder --mac dmg --publish never",
+    "dist:linux": "next build && electron-builder --linux AppImage --publish never"
   },
   "dependencies": {
     "@ffmpeg/core": "^0.12.10",
@@ -24,6 +30,88 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "tailwindcss": "^4.1.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.12",
+    "cross-env": "^7.0.3",
+    "concurrently": "^9.1.2",
+    "wait-on": "^8.0.2"
+  },
+  "main": "electron/main.js",
+  "author": {
+    "name": "ClipForge",
+    "email": "hello@clipforge.app"
+  },
+  "license": "MIT",
+  "build": {
+    "appId": "app.clipforge.desktop",
+    "productName": "ClipForge",
+    "copyright": "Copyright \u00a9 2026 ClipForge",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "electron/**/*",
+      "out/**/*",
+      "package.json",
+      "!**/*.map",
+      "!**/node_modules/**"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "out/ffmpeg/**",
+      "out/samples/**"
+    ],
+    "compression": "maximum",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "ClipForge-Setup-${version}.${ext}",
+      "legalTrademarks": "ClipForge"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ClipForge",
+      "artifactName": "ClipForge-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "ClipForge-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.video",
+      "icon": "assets/icon.png",
+      "artifactName": "ClipForge-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "AudioVideo",
+      "icon": "assets/icon.png",
+      "artifactName": "ClipForge-${version}-${arch}.${ext}"
+    }
   }
 }

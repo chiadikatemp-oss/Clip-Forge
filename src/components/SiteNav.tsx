@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Menu, X, ChevronDown, Sparkles } from "lucide-react";
+import { Menu, X, ChevronDown, Sparkles, MonitorDown } from "lucide-react";
 import { Logo } from "./Logo";
 import { useStudio } from "@/lib/store";
 
@@ -25,6 +25,7 @@ const LINKS = [
     ],
   },
   { label: "Pricing", href: "/pricing" },
+  { label: "Download", href: "/download" },
   { label: "Support", href: "/support" },
 ];
 
@@ -114,6 +115,17 @@ export function SiteNav({ variant = "light" }: { variant?: "light" | "dark" }) {
             className={`hidden text-[13.5px] font-medium sm:block ${dark ? "text-white/70 hover:text-white" : "text-[#5a5c64] hover:text-[#0e0f13]"}`}
           >
             Open studio
+          </Link>
+          <Link
+            href="/download"
+            className={`hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12.5px] font-semibold transition sm:flex ${
+              dark
+                ? "border-white/20 text-white/80 hover:border-white/40 hover:text-white"
+                : "border-black/15 text-[#3b3d45] hover:border-black/35 hover:text-[#0e0f13]"
+            }`}
+            title="Download the Windows app"
+          >
+            <MonitorDown size={13} /> .exe
           </Link>
           <Link href="/studio" className={`btn ${dark ? "btn-lime" : "btn-primary"} btn-sm`}>
             <Sparkles size={14} />

@@ -8,6 +8,7 @@ import {
   FileCode2,
   FileText,
   Film,
+  FolderOpen,
   Loader2,
   Lock,
   MessageSquare,
@@ -41,12 +42,14 @@ export function ExportPanel({
   onRetry,
   pro,
   onUpgrade,
+  native,
 }: {
   jobs: ExportJob[];
   onClose: () => void;
   onRetry: (j: ExportJob) => void;
   pro: boolean;
   onUpgrade: () => void;
+  native?: { version: string; exportsDir: string } | null;
 }) {
   const active = jobs.filter((j) => j.status === "rendering" || j.status === "queued");
   const done = jobs.filter((j) => j.status === "done");
@@ -77,12 +80,30 @@ export function ExportPanel({
                   {featured.ext?.toUpperCase()} · {fmtBytes(featured.size || 0)} · {((featured.ms || 0) / 1000).toFixed(1)}s render
                 </div>
               </div>
-              <button
-                onClick={() => featured.blob && download(featured.blob, `${featured.title.replace(/[^\w]+/g, "-").toLowerCase()}.${featured.ext}`)}
-                className="btn btn-lime btn-sm"
-              >
-                <Download size={13} /> Save
-              </button>
+              <div className="flex items-center gap-1.5">
+                {native && featured.blob && (
+                  <button
+                    onClick={async () => {
+                      const { saveExport, revealInFolder } = await import("@/lib/desktop");
+                      const res = await saveExport(featured.blob!, `${featured.title.replace(/[^\w]+/g, "-").toLowerCase()}.${featured.ext}`);
+                      if (res.path) await revealInFolder(res.path);
+                    }}
+                    className="btn btn-icon border border-white/12 bg-white/[0.05] text-white/70 hover:bg-white/10"
+                    title="Show in folder"
+                  >
+                    <FolderOpen size={13} />
+                  </button>
+                )}
+                <button
+                  onClick={() =>
+                    featured.blob &&
+                    download(featured.blob, `${featured.title.replace(/[^\w]+/g, "-").toLowerCase()}.${featured.ext}`)
+                  }
+                  className="btn btn-lime btn-sm"
+                >
+                  <Download size={13} /> Save
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -163,9 +184,16 @@ export function ExportPanel({
       </div>
 
       <div className="border-t border-white/8 p-3">
-        <div className="mb-2 flex items-center gap-1.5 text-[10px] text-white/35">
-          <Lock size={11} /> Files never leave this tab. Close the tab and they are gone.
-        </div>
+        {native ? (
+          <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-[#c9f24d]/25 bg-[#c9f24d]/10 px-2 py-1.5 text-[10px] text-[#d7f68b]">
+            <FolderOpen size={11} className="shrink-0" />
+            <span className="truncate">Saves to {native.exportsDir}</span>
+          </div>
+        ) : (
+          <div className="mb-2 flex items-center gap-1.5 text-[10px] text-white/35">
+            <Lock size={11} /> Files never leave this tab. Close the tab and they are gone.
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-1.5">
           <Mini icon={FileText} label=".srt" />
           <Mini icon={FileCode2} label="XML" />

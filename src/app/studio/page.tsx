@@ -44,6 +44,16 @@ import { DEMO } from "@/lib/demo";
 import { sentences, scoreClips, toSrt } from "@/lib/transcript";
 import { buildAss, buildEDL, buildFCPXML, download, renderWithCanvas, renderWithFFmpeg } from "@/lib/export";
 import { fmtBytes, fmtDuration, fmtTime, slug } from "@/lib/format";
+import {
+  desktop,
+  fileFromPath,
+  isDesktop,
+  pathForFile,
+  pickVideoFile,
+  saveExport,
+  saveText,
+  subscribeMenu,
+} from "@/lib/desktop";
 import type { DecodedAudio } from "@/lib/audio";
 
 type Src = {
@@ -196,6 +206,7 @@ export default function StudioPage() {
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [hydrated, setHydrated] = useState(false);
+  const [native, setNative] = useState<{ version: string; exportsDir: string } | null>(null);
 
   const analysis = useAnalysis();
   const thumbCache = useRef<Map<string, string>>(new Map());
@@ -279,6 +290,32 @@ export default function StudioPage() {
     else if (localStorage.getItem("clipforge.lastYoutube") && !localStorage.getItem("clipforge.lastSource")) {
       return; // the YouTube panel is shown instead
     } else if (!localStorage.getItem("clipforge.lastSource")) startDemo("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const d = desktop();
+    if (!d) return;
+    d.info()
+      .then((i) => setNative({ version: i.version, exportsDir: i.exportsDir }))
+      .catch(() => {});
+    const offs = [
+      subscribeMenu("open-file", async () => {
+        const picked = await pickVideoFile();
+        if (!picked) return;
+        const f = await fileFromPath(picked.path);
+        if (f) startFile(f, brief);
+      }),
+      subscribeMenu("open-sample", () => startSample(brief)),
+      subscribeMenu("open-demo", () => startDemo(brief)),
+      subscribeMenu("clear-data", async () => {
+        const { clearLocalData } = await import("@/lib/desktop");
+        await clearLocalData();
+        notify("Local data cleared — reloading");
+        setTimeout(() => window.location.reload(), 800);
+      }),
+    ];
+    return () => offs.forEach((off) => off());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -616,7 +653,8 @@ export default function StudioPage() {
             onProgress: (p) => patch({ pct: Math.max(4, p.pct), note: p.note || "Encoding…" }),
           });
           patch({ engine: "ffmpeg" });
-          finishJob(patch, r);
+          await persist(r.blob, clip.title, r.ext);
+          finishJob(patch, r, clip.title);
         } else if (video) {
           patch({ pct: 4, note: "Playing the source behind the recorder…" });
           await prepVideo(video, tl.segments[0].srcStart);
@@ -647,7 +685,8 @@ export default function StudioPage() {
             video.pause();
           } catch {}
           setPlaying(false);
-          finishJob(patch, r);
+          await persist(r.blob, clip.title, r.ext);
+          finishJob(patch, r, clip.title);
         } else if (src?.demo) {
           const r = await renderWithCanvas({
             draw: (ctx, t, w) => {
@@ -672,9 +711,17 @@ export default function StudioPage() {
     }
   }
 
+  async function persist(blob: Blob, title: string, ext: string) {
+    const name = `${slug(title)}.${ext}`;
+    const res = await saveExport(blob, name);
+    if (res.usedDesktop) notify(res.path ? `Saved to ${res.path}` : "Saved to Downloads/ClipForge");
+    return res;
+  }
+
   function finishJob(
     patch: (p: Partial<ExportJob>) => void,
     r: { blob: Blob; ext: string; ms: number; mime: string },
+    title?: string,
   ) {
     const url = URL.createObjectURL(r.blob);
     patch({
@@ -688,6 +735,7 @@ export default function StudioPage() {
       engine: "canvas",
       note: "",
     });
+    if (title) void persist(r.blob, title, r.ext);
   }
 
   async function loadLogo(url: string | null): Promise<HTMLImageElement | null> {
@@ -711,18 +759,18 @@ export default function StudioPage() {
       brandColor: settings.brandColor,
       aspect: settings.aspect,
     });
-    download(new Blob([ass], { type: "text/plain" }), `${slug(c.title)}.ass`);
-    download(new Blob([toSrt(c.words, c.start)], { type: "text/plain" }), `${slug(c.title)}.srt`);
+    await saveText(ass, `${slug(c.title)}.ass`);
+    await saveText(toSrt(c.words, c.start), `${slug(c.title)}.srt`);
     notify("Captions exported (.srt + .ass)");
   }
 
-  function exportEdl() {
+  async function exportEdl() {
     const live = clips.filter((c) => !c.skip);
-    download(new Blob([buildEDL(live, src?.name || "source.mp4")], { type: "text/plain" }), `clipforge-${live.length}-clips.edl`);
+    await saveText(buildEDL(live, src?.name || "source.mp4"), `clipforge-${live.length}-clips.edl`);
     notify("EDL timeline exported");
   }
 
-  function exportXml() {
+  async function exportXml() {
     const live = clips.filter((c) => !c.skip);
     const xml = buildFCPXML({
       name: src?.name || "ClipForge sequence",
@@ -732,7 +780,7 @@ export default function StudioPage() {
       duration: src?.duration || DEMO.duration,
       clips: live,
     });
-    download(new Blob([xml], { type: "text/xml" }), "clipforge-sequence.xml");
+    await saveText(xml, "clipforge-sequence.xml");
     notify("FCPXML timeline exported");
   }
 
@@ -825,6 +873,13 @@ export default function StudioPage() {
       />
 
       {/* ---------------------------------------------------------- top bar */}
+      <StudioDrop
+        onFile={(f) => startFile(f, brief)}
+        onPath={async (p) => {
+          const f = await fileFromPath(p);
+          if (f) startFile(f, brief);
+        }}
+      />
       <header className="flex h-[54px] shrink-0 items-center gap-3 border-b border-white/8 bg-[#111319] px-3">
         <Link href="/" className="flex items-center gap-2" aria-label="Home">
           <Logo dark size={16} />
@@ -1046,6 +1101,7 @@ export default function StudioPage() {
           <div className="flex-1 bg-black/50" onClick={() => setShowExport(false)} />
           <div className="h-full w-full max-w-[380px] border-l border-white/10 shadow-2xl">
             <ExportPanel
+              native={native}
               jobs={jobs}
               onClose={() => setShowExport(false)}
               onRetry={(j) => {
@@ -1282,6 +1338,64 @@ function HelpSheet({ onClose, onDemo, onUpload }: { onClose: () => void; onDemo:
           <Zap size={12} /> Free plan: 3 source videos a month, 60 minutes each. Exports never expire and carry no
           watermark.
         </div>
+      </div>
+    </div>
+  );
+}
+
+function StudioDrop({
+  onFile,
+  onPath,
+}: {
+  onFile: (f: File) => void;
+  onPath: (p: string) => void;
+}) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth++;
+      setOver(true);
+    };
+    const leave = () => {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setOver(false);
+    };
+    const overH = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setOver(false);
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      const p = pathForFile(f);
+      if (p && isDesktop()) onPath(p);
+      else onFile(f);
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("dragover", overH);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("dragover", overH);
+      window.removeEventListener("drop", drop);
+    };
+  }, [onFile, onPath]);
+
+  if (!over) return null;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[70] flex items-center justify-center bg-[#0e0f13]/85 backdrop-blur-sm">
+      <div className="rounded-3xl border-2 border-dashed border-[#c9f24d] px-16 py-14 text-center">
+        <Upload size={30} className="mx-auto text-[#c9f24d]" />
+        <div className="mt-3 font-display text-[22px] font-extrabold text-white">Drop the video to open it</div>
+        <div className="mt-1 text-[12px] text-white/50">Stays on this machine · MP4, MOV, MKV, WebM</div>
       </div>
     </div>
   );

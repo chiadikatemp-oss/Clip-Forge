@@ -1,5 +1,7 @@
 import type { MetadataRoute } from "next";
 
+export const dynamic = "force-static";
+
 const BASE = "https://clipforge.app";
 
 const PATHS = [
@@ -7,6 +9,7 @@ const PATHS = [
   "/studio",
   "/examples",
   "/pricing",
+  "/download",
   "/podcast-clip-maker",
   "/youtube-to-shorts",
   "/ai-clipping-for-clippers",

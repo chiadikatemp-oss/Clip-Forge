@@ -51,7 +51,7 @@ page, the examples page and the studio itself — no media files are downloaded 
 ## Pages
 
 `/` landing · `/studio` clipping studio · `/examples` · `/pricing` · `/podcast-clip-maker` ·
-`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/about` · `/opus-clip-alternative` ·
+`/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/download` · `/about` · `/opus-clip-alternative` ·
 `/how-to-turn-long-videos-into-shorts` · `/support` · `/legal/privacy` · `/legal/terms`
 
 ## Trying it without footage
@@ -72,6 +72,54 @@ MP4 export. Switch to the demo episode from the top bar to get the scripted tran
 - **Plans.** Free/Pro state and limits are enforced locally on your device (clear site data to
   reset). There is no payment backend in this repository.
 - **Legal.** Only clip videos you own or have permission to repurpose.
+
+## Windows app (.exe)
+
+The whole studio also ships as a normal desktop app: an Electron shell around a static export of
+this same Next.js app, so it runs offline and still saves real files. Nothing is uploaded.
+
+**Download** — the latest build lives on the releases page, and `/download` on the site explains
+the steps: <https://github.com/chiadikatemp-oss/Clip-Forge/releases/latest>
+
+- `ClipForge-Setup-1.0.0.exe` — NSIS installer, per-user, lets you pick the folder.
+- `ClipForge-Portable-1.0.0.exe` — single file, no install, nothing written outside `%LOCALAPPDATA%`.
+- `SHA256SUMS.txt` — checksums for both.
+
+The build is **unsigned**, so the first run shows "Windows protected your PC": *More info* →
+*Run anyway*. Exports are written to `Downloads/ClipForge`, and File → *Open exports folder*
+reveals them.
+
+### Build it yourself
+
+```bash
+npm ci
+npm run dist:win          # next build + electron-builder → release/ClipForge-Setup-*.exe
+```
+
+`electron-builder` cannot cross-compile a trustworthy Windows binary from Linux/macOS (no
+code signing, Wine round-trips), so the supported path is the GitHub Action
+`.github/workflows/desktop.yml`: it builds on `windows-latest`, checks that `out/` contains the
+studio page, `ffmpeg-core.wasm`, the fonts and the sample video, runs an artifact smoke test,
+writes `SHA256SUMS.txt` and uploads `ClipForge-windows`. Pushing a `v*` tag also attaches the
+installers to a GitHub Release.
+
+Run the shell against the dev server while working on the UI:
+
+```bash
+npm run dev               # terminal 1 — http://localhost:3000
+npm run desktop           # terminal 2 — Electron pointed at the dev server
+# or both at once:
+npm run desktop:dev
+```
+
+### How the shell works
+
+`electron/main.js` registers a privileged `app://clipforge` protocol that serves `out/` with HTTP
+byte-range support (so `<video>` seeking, WASM, workers and IndexedDB behave exactly as on the
+web), keeps `contextIsolation` on and `nodeIntegration` off, and exposes a tiny preload bridge
+(`window.clipforge`) for native save dialogs, "reveal in folder", the File/View menu and the
+full-window drag-and-drop path. Navigation is locked to the app origin; external links open in
+the system browser.
 
 ## Desktop clipper (optional)
 

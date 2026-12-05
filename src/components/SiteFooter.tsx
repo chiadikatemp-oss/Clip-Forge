@@ -6,6 +6,7 @@ const COLS: { title: string; links: { href: string; label: string }[] }[] = [
     title: "Product",
     links: [
       { href: "/studio", label: "Open studio" },
+      { href: "/download", label: "Download the .exe" },
       { href: "/examples", label: "Examples" },
       { href: "/pricing", label: "Pricing" },
       { href: "/#features", label: "Features" },

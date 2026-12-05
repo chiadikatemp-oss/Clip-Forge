@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Lock, Palette, ServerOff, ArrowUpRight, Play } from "lucide-react";
+import { ArrowRight, Lock, Palette, ServerOff, ArrowUpRight, Play, MonitorDown } from "lucide-react";
 import { SiteNav } from "@/components/SiteNav";
 import { SiteFooter } from "@/components/SiteFooter";
 import { HeroDock } from "@/components/HeroDock";
@@ -100,6 +100,30 @@ export default function Home() {
               </div>
             </Reveal>
           </div>
+        </section>
+
+        <section className="mx-auto max-w-[1240px] px-5 pt-4">
+          <Link
+            href="/download"
+            className="group flex flex-col items-start justify-between gap-4 rounded-2xl border hairline bg-white px-5 py-4 transition hover:-translate-y-0.5 hover:shadow-[0_24px_60px_-40px_rgba(14,15,19,.45)] sm:flex-row sm:items-center"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0e0f13] text-[#c9f24d]">
+                <MonitorDown size={18} />
+              </span>
+              <div>
+                <div className="text-[14.5px] font-bold tracking-tight">
+                  Want it as a normal Windows app? <span className="text-[#7b7d85] font-medium">Download ClipForge.exe</span>
+                </div>
+                <div className="mt-0.5 text-[12.5px] text-[#6d6f78]">
+                  Installer or portable build · works offline · nothing uploaded · unsigned (SmartScreen → More info → Run anyway)
+                </div>
+              </div>
+            </div>
+            <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#c9f24d] px-3.5 py-2 text-[12.5px] font-semibold text-[#10120a] transition group-hover:gap-2.5">
+              Get the .exe <ArrowRight size={14} />
+            </span>
+          </Link>
         </section>
 
         <HowItWorks />

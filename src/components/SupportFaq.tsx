@@ -72,10 +72,10 @@ export function SupportFaq() {
           <ExternalLink size={15} />
         </a>
         <div className="rounded-2xl border border-[#c9f24d]/50 bg-[#c9f24d]/15 px-4 py-3">
-          <div className="text-[13.5px] font-semibold">Try the demo episode</div>
-          <div className="text-[12px] text-[#5c5e66]">Ships with the app, so you can test every feature without a file.</div>
-          <a href="/studio" className="mt-1.5 inline-block text-[12.5px] font-semibold underline decoration-2 underline-offset-2">
-            Open the studio →
+          <div className="text-[13.5px] font-semibold">Desktop app</div>
+          <div className="text-[12px] text-[#5c5e66]">Windows installer + portable build, fully offline, exports to Downloads/ClipForge.</div>
+          <a href="/download" className="mt-1.5 inline-block text-[12.5px] font-semibold underline decoration-2 underline-offset-2">
+            Download ClipForge.exe →
           </a>
         </div>
       </div>

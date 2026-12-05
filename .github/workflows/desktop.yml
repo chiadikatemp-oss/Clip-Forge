@@ -1,0 +1,155 @@
+name: desktop
+
+# Builds the ClipForge desktop installers:
+#   - Windows installer  (ClipForge-Setup-<version>.exe)
+#   - Windows portable   (ClipForge-Portable-<version>.exe, no install needed)
+#   - macOS / Linux artefacts on request
+# Every push to any branch produces downloadable artefacts; pushing a v* tag
+# also attaches the files to a GitHub Release.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Which installers to build"
+        required: false
+        default: "windows"
+        type: choice
+        options: ["windows", "all"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows .exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Static export (next build)
+        run: npm run build
+
+      - name: Verify the export is complete
+        shell: pwsh
+        run: |
+          $required = @(
+            "out/index.html",
+            "out/studio/index.html",
+            "out/ffmpeg/ffmpeg-core.wasm",
+            "out/fonts/Anton-Regular.ttf",
+            "out/samples/sample-interview.mp4",
+            "electron/main.js",
+            "electron/preload.js"
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing) { $missing | ForEach-Object { "::error::missing $_" }; exit 1 }
+          "export OK: $((Get-ChildItem out -Recurse -File | Measure-Object).Count) files"
+          $mb = [math]::Round(((Get-ChildItem out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+          "export size: $mb MB"
+
+      - name: Build installers
+        run: npx electron-builder --win nsis portable --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Smoke test the packaged app boots
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem release -Filter "ClipForge-Portable-*.exe" | Select-Object -First 1
+          if (-not $app) { throw "portable exe not produced" }
+          "built: $($app.Name) ($([math]::Round($app.Length / 1MB, 1)) MB)"
+          $setup = Get-ChildItem release -Filter "ClipForge-Setup-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "installer not produced" }
+          "built: $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)"
+
+      - name: Headless boot test (renderer + protocol + native save)
+        shell: pwsh
+        env:
+          CLIPFORGE_SMOKE: "1"
+          CLIPFORGE_SMOKE_OUT: ${{ github.workspace }}/smoke.json
+        run: |
+          npx electron . 2>&1 | Tee-Object -FilePath smoke.log
+          $code = $LASTEXITCODE
+          if (Test-Path smoke.json) { Get-Content smoke.json }
+          if ($code -ne 0) {
+            "::error::the packaged renderer did not boot (exit $code) — see the ClipForge-windows artefact"
+            exit $code
+          }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-assets | Out-Null
+          Copy-Item release/*.exe dist-assets/
+          Get-ChildItem dist-assets/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Tee-Object -Append dist-assets/SHA256SUMS.txt
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipForge-windows
+          path: |
+            dist-assets/*
+            smoke.json
+            smoke.log
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+
+  other:
+    name: ${{ matrix.os }} build
+    if: github.event_name == 'workflow_dispatch' && inputs.targets == 'all' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: npx electron-builder --mac dmg --publish never
+            pattern: release/*.dmg
+          - os: ubuntu-latest
+            script: npx electron-builder --linux AppImage --publish never
+            pattern: release/*.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: ${{ matrix.script }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipForge-${{ matrix.os }}
+          path: ${{ matrix.pattern }}
+          if-no-files-found: error
