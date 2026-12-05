@@ -22,6 +22,15 @@ jobs:
         run: |
           python -m unittest discover -s tests -v 2>&1 | Tee-Object -FilePath test-results.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Report failing tests
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path test-results.txt) {
+            $lines = Get-Content test-results.txt
+            $tail = ($lines | Select-Object -Last 100) -join '%0A'
+            "::error::Windows test failure log:%0A$tail"
+          }
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
