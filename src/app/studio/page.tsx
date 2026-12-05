@@ -238,10 +238,17 @@ export default function StudioPage() {
       if (url.searchParams.get("plan") === "pro") setPlan("pro");
     } catch {}
     let demoFlag = false;
+    let sampleFlag = false;
     try {
-      demoFlag = new URL(window.location.href).searchParams.get("demo") === "1";
+      const sp = new URL(window.location.href).searchParams;
+      demoFlag = sp.get("demo") === "1";
+      sampleFlag = sp.get("sample") === "1";
     } catch {}
     const p = takePending();
+    if (sampleFlag) {
+      startSample(p?.brief || "");
+      return;
+    }
     if (demoFlag) {
       if (p?.brief) setBrief(p.brief);
       startDemo(p?.brief || "");
@@ -393,6 +400,18 @@ export default function StudioPage() {
       notify(e?.message || "Could not read that link");
     } finally {
       setBusyYt(false);
+    }
+  }
+
+  async function startSample(briefText = "") {
+    try {
+      const res = await fetch("/samples/sample-interview.mp4");
+      const blob = await res.blob();
+      const file = new File([blob], "sample-interview.mp4", { type: "video/mp4" });
+      await startFile(file, briefText);
+    } catch (e: any) {
+      notify(e?.message || "Could not load the sample");
+      startDemo(briefText);
     }
   }
 
@@ -807,6 +826,13 @@ export default function StudioPage() {
             title="Load the built-in demo episode"
           >
             <Sparkles size={13} /> Demo
+          </button>
+          <button
+            onClick={() => startSample(brief)}
+            className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 py-1.5 text-[11.5px] text-white/70 hover:bg-white/10"
+            title="Load the sample video file"
+          >
+            <Film size={13} /> Sample
           </button>
         </div>
         <div className="min-w-0 flex-1">

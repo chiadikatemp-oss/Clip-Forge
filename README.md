@@ -54,6 +54,13 @@ page, the examples page and the studio itself — no media files are downloaded 
 `/youtube-to-shorts` · `/ai-clipping-for-clippers` · `/about` · `/opus-clip-alternative` ·
 `/how-to-turn-long-videos-into-shorts` · `/support` · `/legal/privacy` · `/legal/terms`
 
+## Trying it without footage
+
+Open `/studio` — it loads a **sample interview** (`public/samples/sample-interview.mp4`, a small
+synthetic 16:9 clip with an audio track) so the full pipeline can be exercised on a real file:
+decode → audio energy → sentence windows → scored clips → word-level cut edits → 9:16 render →
+MP4 export. Switch to the demo episode from the top bar to get the scripted transcript version.
+
 ## Honest limits
 
 - **Speech recognition.** Real files get an audio-energy transcript pass so scoring, cutting,

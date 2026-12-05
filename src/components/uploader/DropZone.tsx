@@ -161,6 +161,12 @@ export function HeroUploader({ onDemo }: { onDemo?: () => void }) {
           Try demo
         </button>
       </div>
+      <button
+        onClick={() => router.push("/studio?sample=1")}
+        className="mt-1.5 w-full text-center text-[11px] font-medium text-[#6d6f78] underline decoration-[#c9f24d] decoration-2 underline-offset-2 hover:text-[#0e0f13]"
+      >
+        No file handy? Run the pipeline on our sample interview →
+      </button>
       <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-[#7b7d85]">
         <span>✓ 1st 9:16 clip free</span>
         <span>✓ No watermark</span>
