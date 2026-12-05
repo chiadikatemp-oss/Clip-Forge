@@ -417,6 +417,7 @@ export default function StudioPage() {
     setRange([0, next.duration || 0]);
     setWords([]);
     setClips([]);
+    setSettings({ bleeps: [] });
     setJobs([]);
     setSelectedId(null);
     setDecoded(null);
@@ -491,6 +492,7 @@ export default function StudioPage() {
     setRange([0, DEMO.duration]);
     setWords([]);
     setClips([]);
+    setSettings({ bleeps: [] });
     setJobs([]);
     setSelectedId(null);
     localStorage.setItem("clipforge.lastSource", "demo");
